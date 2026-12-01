@@ -7,6 +7,18 @@ export const activityCategoryKind = v.union(
   v.literal("savings")
 );
 export const statementDirection = v.union(v.literal("in"), v.literal("out"));
+export const canvasGroupType = v.union(
+  v.literal("household"),
+  v.literal("expense"),
+  v.literal("subscription"),
+  v.literal("savings")
+);
+export const canvasGroupId = v.union(
+  v.id("moneyActivityGroups"),
+  v.literal("household"),
+  v.literal("expenses"),
+  v.literal("savings")
+);
 export const activityValues = v.object({
   description: v.string(),
   date: v.string(),
@@ -15,9 +27,33 @@ export const activityValues = v.object({
   accountId: v.string(),
   destinationId: v.union(v.string(), v.null()),
   categoryId: v.union(v.string(), v.null()),
+  groupItemId: v.optional(v.union(v.id("moneyActivityGroupItems"), v.null())),
   eTransfer: v.boolean(),
 });
 export const activityTables = {
+  moneyActivityGroups: defineTable({
+    ownerId: v.id("users"),
+    accountId: v.string(),
+    name: v.string(),
+    nameKey: v.string(),
+    type: canvasGroupType,
+  }).index("by_ownerId_and_accountId_and_nameKey", [
+    "ownerId",
+    "accountId",
+    "nameKey",
+  ]),
+  moneyActivityGroupItems: defineTable({
+    ownerId: v.id("users"),
+    accountId: v.string(),
+    groupId: canvasGroupId,
+    name: v.string(),
+    nameKey: v.string(),
+  }).index("by_ownerId_and_accountId_and_groupId_and_nameKey", [
+    "ownerId",
+    "accountId",
+    "groupId",
+    "nameKey",
+  ]),
   moneyActivityCategories: defineTable({
     ownerId: v.id("users"),
     name: v.string(),
@@ -51,6 +87,7 @@ export const activityTables = {
     amountCents: v.number(),
     direction: statementDirection,
     fingerprint: v.string(),
+    sourceId: v.optional(v.string()),
     status: v.union(
       v.literal("pending"),
       v.literal("matched"),
@@ -60,5 +97,10 @@ export const activityTables = {
   })
     .index("by_ownerId_and_month", ["ownerId", "month"])
     .index("by_ownerId_and_fingerprint", ["ownerId", "fingerprint"])
+    .index("by_ownerId_and_accountId_and_sourceId", [
+      "ownerId",
+      "accountId",
+      "sourceId",
+    ])
     .index("by_ownerId_and_entryId", ["ownerId", "entryId"]),
 };

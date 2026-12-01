@@ -1,6 +1,12 @@
 "use client";
 
-import { useMemo, useState, type ReactNode } from "react";
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useMutation } from "convex/react";
 import { api } from "@convex/_generated/api";
 import { Button } from "@/components/ui/button";
@@ -114,6 +120,7 @@ export function ActivityListSheet({
   active,
   filter,
   title: titleOverride,
+  logLabel,
   header,
   notice,
   canLog,
@@ -136,6 +143,7 @@ export function ActivityListSheet({
   active: boolean;
   filter?: ActivityFilter;
   title?: string;
+  logLabel?: string;
   header?: ReactNode;
   notice?: string;
   canLog: boolean;
@@ -152,6 +160,26 @@ export function ActivityListSheet({
   const [view, setView] = useState(initialView);
   const [account, setAccount] = useState(filter?.accountId ?? "all");
   const [limit, setLimit] = useState(30);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const scrollOffset = useRef(0);
+  const returnTo = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (!active || !scrollRef.current || !returnTo.current) return;
+    const control = returnTo.current;
+    returnTo.current = null;
+    scrollRef.current.scrollTop = scrollOffset.current;
+    if (control.isConnected) control.focus({ preventScroll: true });
+  }, [active]);
+  const openDetail = (open: () => void) => {
+    const focused = document.activeElement;
+    returnTo.current = focused instanceof HTMLElement ? focused : null;
+    scrollOffset.current = scrollRef.current?.scrollTop ?? 0;
+    open();
+  };
+  const resetList = () => {
+    setLimit(30);
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  };
   const accountNames = useMemo(
     () => new Map(accounts.map((row) => [row.id, row.name])),
     [accounts]
@@ -185,16 +213,29 @@ export function ActivityListSheet({
         ),
     [data.entries, filter?.type, account, categoryId, categoryNames, direction]
   );
-  const pending = data.pending
-    .filter((row) => account === "all" || row.accountId === account)
-    .toSorted((a, b) => b.date.localeCompare(a.date));
-  const plans = scheduled
-    .filter(
-      (row) =>
-        matchesFilter(row.kind, filter?.type) &&
-        matchesAccount(account, row.accountId, row.counterpartyId, direction)
-    )
-    .toSorted((a, b) => a.dueDate.localeCompare(b.dueDate));
+  const pending = useMemo(
+    () =>
+      data.pending
+        .filter((row) => account === "all" || row.accountId === account)
+        .sort((a, b) => b.date.localeCompare(a.date)),
+    [data.pending, account]
+  );
+  const plans = useMemo(
+    () =>
+      scheduled
+        .filter(
+          (row) =>
+            matchesFilter(row.kind, filter?.type) &&
+            matchesAccount(
+              account,
+              row.accountId,
+              row.counterpartyId,
+              direction
+            )
+        )
+        .sort((a, b) => a.dueDate.localeCompare(b.dueDate)),
+    [scheduled, filter?.type, account, direction]
+  );
   const category = data.categories.find((row) => row.id === filter?.categoryId);
   const labels = {
     income: "Income received",
@@ -231,6 +272,31 @@ export function ActivityListSheet({
   }[view];
   const rowClass =
     "flex w-full min-w-0 items-start justify-between gap-3 rounded-lg border p-3 text-left hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-ring";
+  const household = categoryId === HOUSEHOLD_CATEGORY.id;
+  const visibleTabs = tabs.filter(
+    (tab) =>
+      (!filter?.type && categoryId === undefined) ||
+      tab.id === "recorded" ||
+      (tab.id === "scheduled" &&
+        (filter?.type === "cardPayment" ||
+          filter?.type === "expenses" ||
+          filter?.type === "spending"))
+  );
+  const action =
+    view === "review"
+      ? { label: "Import CSV", open: onImport }
+      : !filter?.subscriptionId && (view === "recorded" || household)
+        ? {
+            label:
+              logLabel ??
+              (filter?.type === "cardPayment"
+                ? "Log card payment"
+                : household
+                  ? "Log bill"
+                  : "Log activity"),
+            open: onLog,
+          }
+        : undefined;
   return (
     <PlannerSheet
       title={title}
@@ -239,62 +305,70 @@ export function ActivityListSheet({
         .join(" · ")}
       onClose={onClose}
       active={active}
+      scrollRef={scrollRef}
+      toolbar={
+        <div className="shrink-0 space-y-3 border-b border-border px-5 py-3">
+          {header}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <fieldset className="min-w-0">
+              <legend className="sr-only">Transaction views</legend>
+              <div className="flex flex-wrap gap-1">
+                {visibleTabs.map((tab) => (
+                  <Button
+                    key={tab.id}
+                    size="sm"
+                    variant={view === tab.id ? "secondary" : "ghost"}
+                    aria-pressed={view === tab.id}
+                    onClick={() => {
+                      if (view === tab.id) return;
+                      setView(tab.id);
+                      resetList();
+                    }}
+                  >
+                    {tab.title}
+                    {tab.id === "review" && data.pending.length
+                      ? ` (${data.pending.length})`
+                      : ""}
+                    {tab.id === "scheduled" && plans.length
+                      ? ` (${plans.length})`
+                      : ""}
+                  </Button>
+                ))}
+              </div>
+            </fieldset>
+            {action && (
+              <Button
+                size="sm"
+                onClick={() => openDetail(action.open)}
+                disabled={!canLog}
+              >
+                {action.label}
+              </Button>
+            )}
+          </div>
+          {!filter?.accountId && !scopeAccountId && (
+            <ActivitySelect
+              label="Account"
+              value={account}
+              options={[{ id: "all", name: "All accounts" }, ...accounts]}
+              onChange={(value) => {
+                setAccount(value);
+                resetList();
+              }}
+            />
+          )}
+        </div>
+      }
     >
       <div className="space-y-4">
-        {header}
-        <div className="flex flex-wrap gap-1.5">
-          {tabs
-            .filter(
-              (tab) =>
-                (!filter?.type && categoryId === undefined) ||
-                tab.id === "recorded" ||
-                (tab.id === "scheduled" &&
-                  (filter?.type === "cardPayment" ||
-                    filter?.type === "expenses" ||
-                    filter?.type === "spending"))
-            )
-            .map((tab) => (
-              <Button
-                key={tab.id}
-                size="sm"
-                variant={view === tab.id ? "secondary" : "ghost"}
-                aria-pressed={view === tab.id}
-                onClick={() => {
-                  setView(tab.id);
-                  setLimit(30);
-                }}
-              >
-                {tab.title}
-                {tab.id === "review" && data.pending.length
-                  ? ` (${data.pending.length})`
-                  : ""}
-                {tab.id === "scheduled" && plans.length
-                  ? ` (${plans.length})`
-                  : ""}
-              </Button>
-            ))}
-        </div>
-        {!filter?.accountId && !scopeAccountId && (
-          <ActivitySelect
-            label="Account"
-            value={account}
-            options={[{ id: "all", name: "All accounts" }, ...accounts]}
-            onChange={(value) => {
-              setAccount(value);
-              setLimit(30);
-            }}
-          />
+        {notice && (
+          <output className="block text-sm text-muted-foreground">
+            {notice}
+          </output>
         )}
         {view === "recorded" && (
           <>
-            <Button size="sm" onClick={onLog} disabled={!canLog}>
-              {filter?.type === "cardPayment"
-                ? "Log card payment"
-                : categoryId === HOUSEHOLD_CATEGORY.id
-                  ? "Log bill"
-                  : "Log activity"}
-            </Button>
-            {entries.length === 0 && (
+            {entries.length === 0 && !notice && (
               <p className="text-sm text-muted-foreground">
                 No recorded transactions here yet.
               </p>
@@ -308,7 +382,7 @@ export function ActivityListSheet({
                   <button
                     type="button"
                     className={`${rowClass} border-0`}
-                    onClick={() => onEdit(row)}
+                    onClick={() => openDetail(() => onEdit(row))}
                   >
                     <span className="min-w-0">
                       <span className="block break-words text-sm font-medium">
@@ -340,7 +414,7 @@ export function ActivityListSheet({
                   </button>
                   <ActivityDeleteButton
                     label={`Delete ${row.description}`}
-                    onClick={() => onDelete(row)}
+                    onClick={() => openDetail(() => onDelete(row))}
                   >
                     Delete
                   </ActivityDeleteButton>
@@ -351,14 +425,6 @@ export function ActivityListSheet({
         )}
         {view === "review" && (
           <>
-            {notice && (
-              <output className="block text-sm text-muted-foreground">
-                {notice}
-              </output>
-            )}
-            <Button size="sm" onClick={onImport} disabled={!canLog}>
-              Import CSV
-            </Button>
             <ReviewCoverage
               key={data.plan?.reviewedThrough ?? "unreviewed"}
               month={month}
@@ -375,7 +441,7 @@ export function ActivityListSheet({
                   <button
                     type="button"
                     className={rowClass}
-                    onClick={() => onReview(row)}
+                    onClick={() => openDetail(() => onReview(row))}
                   >
                     <span className="min-w-0">
                       <span className="block break-words text-sm font-medium">
@@ -424,14 +490,14 @@ export function ActivityListSheet({
                       <Button
                         size="sm"
                         variant="ghost"
-                        onClick={() => onEditScheduled(row)}
+                        onClick={() => openDetail(() => onEditScheduled(row))}
                       >
                         Edit scheduled
                       </Button>
                     )}
                     <ActivityDeleteButton
                       label={`Delete scheduled ${row.name}`}
-                      onClick={() => onDeleteScheduled(row)}
+                      onClick={() => openDetail(() => onDeleteScheduled(row))}
                     >
                       Delete
                     </ActivityDeleteButton>
@@ -439,7 +505,7 @@ export function ActivityListSheet({
                       size="sm"
                       variant="outline"
                       disabled={!canLog}
-                      onClick={() => onRecord(row)}
+                      onClick={() => openDetail(() => onRecord(row))}
                     >
                       Log transaction
                     </Button>

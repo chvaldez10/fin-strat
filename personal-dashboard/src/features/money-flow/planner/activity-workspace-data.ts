@@ -7,10 +7,18 @@ import {
 } from "./activity";
 import type {
   ActivityData,
+  ActivityCanvasData,
   ActivityEntry,
   ActivityFilter,
+  SavedCanvasGroup,
+  SavedCanvasItem,
 } from "./activity-data";
-import type { FinancialAccount, Payment, Schedule } from "./types";
+import {
+  builtInCanvasGroupType,
+  canvasGroupTypes,
+} from "./activity-group-types";
+import { displayDate, paymentAmount } from "../formatting";
+import type { FinancialAccount, Payment } from "./types";
 
 type HouseholdBill = {
   name: string;
@@ -52,88 +60,73 @@ function groupHouseholdBills(
   return bills;
 }
 
-type Subscription = HouseholdBill & {
+type SubscriptionExpense = {
+  name: string;
   accountId: string | null;
-  markedPaid: boolean;
-};
+  date: string;
+} & (
+  | { entry: ActivityEntry; payment?: never }
+  | { payment: Payment; entry?: never }
+);
 
-function groupSubscriptions({
+function subscriptionExpenseId(entry: ActivityEntry) {
+  return entry.planId ? `payment:${entry.planId}` : `entry:${entry._id}`;
+}
+
+function monthlySubscriptionExpenses({
   entries,
-  schedules,
   plansById,
   recordedPlanIds,
-  asOf,
   accountId,
 }: Readonly<{
   entries: readonly ActivityEntry[];
-  schedules: readonly Schedule[];
   plansById: ReadonlyMap<string, Payment>;
   recordedPlanIds: ReadonlySet<string | null>;
-  asOf: string;
   accountId?: string;
 }>) {
-  const groups = new Map<string, Subscription>();
-  const subscriptionFor = (name: string, source: string | null) => {
-    const id = JSON.stringify([source, name.trim().toLowerCase()]);
-    const existing = groups.get(id);
-    if (existing) return existing;
-    const subscription: Subscription = {
-      name: name.trim(),
-      accountId: source,
-      recorded: [],
-      scheduled: [],
-      paid: 0,
-      markedPaid: false,
-    };
-    groups.set(id, subscription);
-    return subscription;
-  };
-  for (const schedule of schedules) {
-    if (
-      schedule.kind === "expense" &&
-      schedule.isSubscription &&
-      schedule.status === "active" &&
-      schedule.effectiveFrom <= asOf &&
-      (!schedule.effectiveTo || schedule.effectiveTo > asOf) &&
-      (!schedule.endDate || schedule.endDate >= asOf.slice(0, 7) + "-01") &&
-      (!accountId || schedule.accountId === accountId)
-    )
-      subscriptionFor(schedule.name, schedule.accountId);
-  }
+  const expenses = new Map<string, SubscriptionExpense>();
+  const recordedIds = new Set<ActivityEntry["_id"]>();
   for (const entry of entries) {
-    if (entry.categoryId !== SUBSCRIPTIONS_CATEGORY_ID) continue;
-    const plan = entry.planId ? plansById.get(entry.planId) : undefined;
-    const subscription = subscriptionFor(
-      plan?.name ?? entry.description,
-      entry.accountId
-    );
-    subscription.recorded.push(entry);
-    subscription.paid +=
-      entry.kind === "refund" ? -entry.amountCents : entry.amountCents;
-  }
-  for (const plan of plansById.values()) {
+    if (entry.kind !== "expense" && entry.kind !== "refund") continue;
+    const payment = entry.planId ? plansById.get(entry.planId) : undefined;
     if (
-      plan.kind !== "expense" ||
-      !plan.isSubscription ||
-      plan.status === "skipped" ||
-      recordedPlanIds.has(plan._id) ||
-      (accountId && plan.accountId !== accountId)
+      entry.categoryId !== SUBSCRIPTIONS_CATEGORY_ID &&
+      (!payment?.isSubscription || entry.categoryId === HOUSEHOLD_CATEGORY.id)
     )
       continue;
-    const subscription = subscriptionFor(plan.name, plan.accountId);
-    if (plan.status === "paid") subscription.markedPaid = true;
-    else subscription.scheduled.push(plan);
+    expenses.set(subscriptionExpenseId(entry), {
+      name: payment?.name ?? entry.description,
+      accountId: entry.accountId,
+      date: entry.date,
+      entry,
+    });
+    recordedIds.add(entry._id);
   }
-  return groups;
+  for (const payment of plansById.values()) {
+    if (
+      payment.kind !== "expense" ||
+      !payment.isSubscription ||
+      payment.status === "skipped" ||
+      recordedPlanIds.has(payment._id) ||
+      (accountId && payment.accountId !== accountId)
+    )
+      continue;
+    expenses.set(`payment:${payment._id}`, {
+      name: payment.name,
+      accountId: payment.accountId,
+      date: payment.dueDate,
+      payment,
+    });
+  }
+  return { expenses, recordedIds };
 }
 
 export function deriveActivityWorkspace(
   data: ActivityData,
   accounts: FinancialAccount[],
   plans: Payment[],
-  schedules: Schedule[],
-  asOf: string,
-  account?: FinancialAccount
+  account?: FinancialAccount,
+  canvas?: ActivityCanvasData
 ) {
   const accountId = account?.id;
   const plansById = new Map(plans.map((plan) => [plan._id, plan]));
@@ -188,9 +181,89 @@ export function deriveActivityWorkspace(
     data.plan?.allocations ?? {},
     accountId ? null : (data.plan?.spendingLimitCents ?? null)
   );
+  const canvasGroups = new Map<string, SavedCanvasGroup>(
+    (canvas?.groups ?? []).map((group) => [group.id, group])
+  );
+  const incomeSources = new Map<
+    string,
+    { name: string; records: ActivityEntry[]; amount: number }
+  >();
+  const canvasItems = new Map<
+    SavedCanvasItem["id"],
+    {
+      item: SavedCanvasItem;
+      records: ActivityEntry[];
+      scheduled: Payment[];
+      amount: number;
+    }
+  >();
+  const itemsByGroup = new Map<string, SavedCanvasItem["id"][]>();
+  const groupAmounts = new Map<string, number>();
+  const householdItemsByName = new Map<string, SavedCanvasItem["id"]>();
+  const householdKey = (account: string | null, description: string) =>
+    JSON.stringify([
+      account,
+      (householdBillName(description) ?? description).trim().toLowerCase(),
+    ]);
+  for (const item of canvas?.items ?? []) {
+    canvasItems.set(item.id, { item, records: [], scheduled: [], amount: 0 });
+    const ids = itemsByGroup.get(item.groupId);
+    if (ids) ids.push(item.id);
+    else itemsByGroup.set(item.groupId, [item.id]);
+    if (item.groupId === "household")
+      householdItemsByName.set(
+        householdKey(item.accountId, item.name),
+        item.id
+      );
+  }
+  const canvasEntries = activity.entries.filter((entry) => {
+    let itemId = entry.groupItemId;
+    if (!itemId && entry.categoryId === HOUSEHOLD_CATEGORY.id) {
+      const plan = entry.planId ? plansById.get(entry.planId) : undefined;
+      const description = plan?.name ?? entry.description;
+      itemId = householdItemsByName.get(
+        householdKey(entry.accountId, description)
+      );
+    }
+    const group = itemId ? canvasItems.get(itemId) : undefined;
+    if (!group) return true;
+    group.records.push(entry);
+    const amount =
+      entry.kind === "refund" ? -entry.amountCents : entry.amountCents;
+    group.amount += amount;
+    const id = group.item.groupId;
+    groupAmounts.set(id, (groupAmounts.get(id) ?? 0) + amount);
+    return false;
+  });
+  const implicitTotals =
+    canvasEntries.length === activity.entries.length
+      ? totals
+      : summarizeActivity(canvasEntries, data.categories, {}, null);
+  const subscriptions = monthlySubscriptionExpenses({
+    entries: canvasEntries,
+    plansById,
+    recordedPlanIds,
+    accountId,
+  });
+  const categoryEntries = subscriptions.recordedIds.size
+    ? canvasEntries.filter((entry) => !subscriptions.recordedIds.has(entry._id))
+    : canvasEntries;
+  const categoryBuckets =
+    categoryEntries === canvasEntries
+      ? implicitTotals.buckets
+      : summarizeActivity(categoryEntries, data.categories, {}, null).buckets;
   const householdScheduled = scheduledExpenses.get(HOUSEHOLD_CATEGORY.id) ?? [];
+  const implicitHouseholdScheduled = householdScheduled.filter((plan) => {
+    const id = householdItemsByName.get(
+      householdKey(plan.accountId, plan.name)
+    );
+    const item = id ? canvasItems.get(id) : undefined;
+    if (!item) return true;
+    item.scheduled.push(plan);
+    return false;
+  });
   const householdPaid =
-    totals.buckets.find((bucket) => bucket.id === HOUSEHOLD_CATEGORY.id)
+    implicitTotals.buckets.find((bucket) => bucket.id === HOUSEHOLD_CATEGORY.id)
       ?.actual ?? 0;
   const paidByCard = new Map<string, number>();
   const scheduledByCard = new Map<string, Payment[]>();
@@ -198,6 +271,20 @@ export function deriveActivityWorkspace(
   let transfersSent = 0;
   let transfersReceived = 0;
   for (const entry of activity.entries) {
+    if (entry.kind === "income") {
+      const id = entry.description.trim().toLowerCase();
+      const existing = incomeSources.get(id);
+      if (existing) {
+        existing.records.push(entry);
+        existing.amount += entry.amountCents;
+      } else {
+        incomeSources.set(id, {
+          name: entry.description,
+          records: [entry],
+          amount: entry.amountCents,
+        });
+      }
+    }
     if (entry.kind === "cardPayment" && entry.destinationId) {
       paidByCard.set(
         entry.destinationId,
@@ -244,25 +331,31 @@ export function deriveActivityWorkspace(
     scheduled,
     scheduledExpenses,
     totals,
+    canvasEntries,
+    categoryEntries,
+    categoryBuckets,
+    implicitTotals,
+    canvasGroups,
+    canvasItems,
+    itemsByGroup,
+    groupAmounts,
+    incomeSources,
     household: {
-      paid: householdPaid,
+      paid: householdPaid + (groupAmounts.get("household") ?? 0),
       scheduled: householdScheduled,
       bills: groupHouseholdBills(
-        activity.entries,
-        householdScheduled,
+        canvasEntries,
+        implicitHouseholdScheduled,
         plansById
       ),
     },
-    subscriptions: groupSubscriptions({
-      entries: activity.entries,
-      schedules,
-      plansById,
-      recordedPlanIds,
-      asOf,
-      accountId,
-    }),
+    subscriptions: subscriptions.expenses,
+    accountNames: new Map(accounts.map(({ id, name }) => [id, name])),
     expenses: {
-      spent: totals.spent - householdPaid,
+      spent:
+        implicitTotals.spent -
+        householdPaid +
+        (groupAmounts.get("expenses") ?? 0),
       scheduled: Array.from(scheduledExpenses)
         .filter(([categoryId]) => categoryId !== HOUSEHOLD_CATEGORY.id)
         .flatMap(([, payments]) => payments),
@@ -286,13 +379,65 @@ export function activityListRecords(
 ) {
   const { activity, scheduled, scheduledExpenses, household, expenses } =
     workspace;
-  const selectedGroup =
-    filter?.subscriptionId !== undefined
-      ? workspace.subscriptions
-      : household.bills;
-  const groupId = filter?.subscriptionId ?? filter?.billId;
-  if (groupId !== undefined) {
-    const bill = selectedGroup.get(groupId);
+  if (filter?.incomeSource !== undefined) {
+    const source = workspace.incomeSources.get(filter.incomeSource);
+    return {
+      activity: { ...activity, entries: source?.records ?? [] },
+      scheduled: [],
+      title: source?.name,
+    };
+  }
+  if (filter?.canvasItemId) {
+    const item = workspace.canvasItems.get(filter.canvasItemId);
+    return {
+      activity: { ...activity, entries: item?.records ?? [] },
+      scheduled: item?.scheduled ?? [],
+      title: item?.item.name,
+    };
+  }
+  if (filter?.canvasGroupId) {
+    const id = filter.canvasGroupId;
+    const group = workspace.canvasGroups.get(id);
+    const records = (workspace.itemsByGroup.get(id) ?? []).flatMap(
+      (itemId) => workspace.canvasItems.get(itemId)?.records ?? []
+    );
+    const type = builtInCanvasGroupType(id);
+    const defaultCategory = type && canvasGroupTypes[type].categoryId;
+    const entries = [
+      ...records,
+      ...workspace.canvasEntries.filter((entry) => {
+        if (id === "expenses")
+          return entry.categoryId !== HOUSEHOLD_CATEGORY.id;
+        if (id === "savings") return entry.kind === "savings";
+        return id === "household" && entry.categoryId === defaultCategory;
+      }),
+    ];
+    return {
+      activity: { ...activity, entries },
+      scheduled:
+        id === "expenses"
+          ? expenses.scheduled
+          : id === "household"
+            ? household.scheduled
+            : [],
+      title: group?.name,
+    };
+  }
+  if (filter?.subscriptionId !== undefined) {
+    const expense = workspace.subscriptions.get(filter.subscriptionId);
+    return {
+      activity: { ...activity, entries: expense?.entry ? [expense.entry] : [] },
+      scheduled:
+        expense?.payment?.status === "pending" ? [expense.payment] : [],
+      title: expense?.name,
+      notice:
+        expense?.payment?.status === "paid"
+          ? `Marked paid in the planner · ${displayDate(expense.date)} · ${paymentAmount(expense.payment.amountCents)}`
+          : undefined,
+    };
+  }
+  if (filter?.billId !== undefined) {
+    const bill = household.bills.get(filter.billId);
     return {
       activity: { ...activity, entries: bill?.recorded ?? [] },
       scheduled: bill?.scheduled ?? [],
@@ -312,7 +457,7 @@ export function activityListRecords(
   }
   if (filter?.type === "spending" && filter.categoryId !== undefined)
     return {
-      activity,
+      activity: { ...activity, entries: workspace.categoryEntries },
       scheduled: scheduledExpenses.get(filter.categoryId) ?? [],
     };
   return { activity, scheduled };

@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type Ref,
 } from "react";
 import {
   Sheet,
@@ -23,17 +24,39 @@ import { usePendingAction } from "@/hooks/use-pending-action";
 export const selectClass =
   "min-h-11 w-full rounded-lg border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring";
 function PlannerSheetFrame({
+  open = true,
   onDismiss,
+  returnFocus,
   children,
-}: Readonly<{ onDismiss: () => void; children: ReactNode }>) {
+}: Readonly<{
+  open?: boolean;
+  onDismiss: () => void;
+  returnFocus?: HTMLElement;
+  children: ReactNode;
+}>) {
+  const isOpen = useRef(open);
+  useLayoutEffect(() => {
+    isOpen.current = open;
+  }, [open]);
   return (
     <Sheet
-      open
+      open={open}
       onOpenChange={(open) => {
         if (!open) onDismiss();
       }}
     >
-      <SheetContent className="w-full gap-0 sm:max-w-lg">
+      <SheetContent
+        className="w-full gap-0 [--sheet-enter-duration:220ms] [--sheet-exit-duration:180ms] sm:max-w-lg"
+        onCloseAutoFocus={
+          returnFocus &&
+          ((event) => {
+            if (!isOpen.current && returnFocus.isConnected) {
+              event.preventDefault();
+              returnFocus.focus({ preventScroll: true });
+            }
+          })
+        }
+      >
         {children}
       </SheetContent>
     </Sheet>
@@ -46,8 +69,14 @@ const SheetHostContext = createContext<
 
 /** Keeps the portal and backdrop open while its active PlannerSheet changes. */
 export function PlannerSheetHost({
+  open,
+  returnFocus,
   children,
-}: Readonly<{ children: ReactNode }>) {
+}: Readonly<{
+  open: boolean;
+  returnFocus?: HTMLElement;
+  children: ReactNode;
+}>) {
   const dismiss = useRef<(() => void) | null>(null);
   const registerDismiss = useCallback((handler: () => void) => {
     dismiss.current = handler;
@@ -56,7 +85,11 @@ export function PlannerSheetHost({
     };
   }, []);
   return (
-    <PlannerSheetFrame onDismiss={() => dismiss.current?.()}>
+    <PlannerSheetFrame
+      open={open}
+      returnFocus={returnFocus}
+      onDismiss={() => dismiss.current?.()}
+    >
       <SheetHostContext value={registerDismiss}>{children}</SheetHostContext>
     </PlannerSheetFrame>
   );
@@ -68,6 +101,8 @@ export function PlannerSheet({
   onClose,
   pending = false,
   active = true,
+  toolbar,
+  scrollRef,
   children,
 }: Readonly<{
   title: string;
@@ -75,6 +110,8 @@ export function PlannerSheet({
   onClose: () => void;
   pending?: boolean;
   active?: boolean;
+  toolbar?: ReactNode;
+  scrollRef?: Ref<HTMLDivElement>;
   children: ReactNode;
 }>) {
   const registerDismiss = useContext(SheetHostContext);
@@ -92,7 +129,7 @@ export function PlannerSheet({
   const contents = (
     <>
       {active && (
-        <SheetHeader className="border-b border-border pr-12">
+        <SheetHeader className="shrink-0 border-b border-border pr-12">
           <SheetTitle
             ref={titleRef}
             tabIndex={registerDismiss ? -1 : undefined}
@@ -102,7 +139,16 @@ export function PlannerSheet({
           <SheetDescription>{description}</SheetDescription>
         </SheetHeader>
       )}
-      <div hidden={!active} className="min-h-0 flex-1 overflow-y-auto p-5">
+      {toolbar && (
+        <div hidden={!active} className="shrink-0">
+          {toolbar}
+        </div>
+      )}
+      <div
+        ref={scrollRef}
+        hidden={!active}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-5"
+      >
         {children}
       </div>
     </>

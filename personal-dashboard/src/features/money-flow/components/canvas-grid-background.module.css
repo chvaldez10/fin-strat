@@ -1,0 +1,13 @@
+.dots {
+  position: absolute;
+  inset: 0 calc(-1 * var(--grid-step)) calc(-1 * var(--grid-step)) 0;
+  background-image: radial-gradient(
+    circle,
+    color-mix(in oklab, var(--foreground) 20%, transparent)
+      var(--grid-dot-radius),
+    transparent calc(var(--grid-dot-radius) + 0.35px)
+  );
+  background-position: calc(var(--grid-step) / -2) calc(var(--grid-step) / -2);
+  background-size: var(--grid-step) var(--grid-step);
+  will-change: transform;
+}

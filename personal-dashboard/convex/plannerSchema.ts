@@ -81,7 +81,8 @@ export const plannerTables = {
     ),
   })
     .index("by_ownerId", ["ownerId"])
-    .index("by_ownerId_and_seriesId", ["ownerId", "seriesId"]),
+    .index("by_ownerId_and_seriesId", ["ownerId", "seriesId"])
+    .index("by_ownerId_and_effectiveTo", ["ownerId", "effectiveTo"]),
   moneyPlannerPayments: defineTable({
     ownerId: v.id("users"),
     ...paymentValues.fields,
@@ -100,6 +101,12 @@ export const plannerTables = {
     revision: v.number(),
   })
     .index("by_ownerId_and_month", ["ownerId", "month"])
+    .index("by_ownerId_and_originalDate", ["ownerId", "originalDate"])
+    .index("by_ownerId_and_seriesId_and_month", [
+      "ownerId",
+      "seriesId",
+      "month",
+    ])
     .index("by_ownerId_and_status_and_month", ["ownerId", "status", "month"])
     .index("by_ownerId_and_paidOn", ["ownerId", "paidOn"])
     .index("by_ownerId_and_occurrenceKey", ["ownerId", "occurrenceKey"])

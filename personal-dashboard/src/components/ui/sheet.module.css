@@ -1,0 +1,89 @@
+.overlay {
+  will-change: opacity;
+}
+
+.overlay[data-state="open"] {
+  animation: fade-in 150ms ease-out backwards;
+}
+
+.overlay[data-state="closed"] {
+  animation: fade-out 150ms ease-in forwards;
+}
+
+.content {
+  will-change: transform;
+}
+
+.content[data-side="right"] {
+  --sheet-offset-x: 100%;
+}
+
+.content[data-side="left"] {
+  --sheet-offset-x: -100%;
+}
+
+.content[data-side="top"] {
+  --sheet-offset-y: -100%;
+}
+
+.content[data-side="bottom"] {
+  --sheet-offset-y: 100%;
+}
+
+.content[data-state="open"] {
+  animation: slide-in var(--sheet-enter-duration, 500ms)
+    cubic-bezier(0.2, 0.7, 0.3, 1) backwards;
+}
+
+.content[data-state="closed"] {
+  animation: slide-out var(--sheet-exit-duration, 300ms)
+    cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+@keyframes slide-in {
+  from {
+    transform: translate3d(
+      var(--sheet-offset-x, 0),
+      var(--sheet-offset-y, 0),
+      0
+    );
+  }
+
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes slide-out {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+
+  to {
+    transform: translate3d(
+      var(--sheet-offset-x, 0),
+      var(--sheet-offset-y, 0),
+      0
+    );
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes fade-out {
+  from {
+    opacity: 1;
+  }
+
+  to {
+    opacity: 0;
+  }
+}

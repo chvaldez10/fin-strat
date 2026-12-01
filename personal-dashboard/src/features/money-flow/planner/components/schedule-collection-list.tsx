@@ -81,14 +81,10 @@ function ScheduleCollectionRow({
   const account = accounts.find((value) => value.id === item.accountId);
   const chargeAccounts = new Set(ordered.map((charge) => charge.accountId));
   const payingAccount =
-    chargeAccounts.size === 0
-      ? account
-      : chargeAccounts.size === 1
-        ? accounts.find((value) => chargeAccounts.has(value.id))
-        : undefined;
-  const href =
-    (item.status === "active" || ordered.length > 0) &&
-    canvasLink?.(payingAccount);
+    chargeAccounts.size === 1
+      ? accounts.find((value) => chargeAccounts.has(value.id))
+      : undefined;
+  const href = ordered.length > 0 && canvasLink?.(payingAccount);
   return (
     <div className="flex flex-wrap items-center justify-between gap-5 p-5">
       <div className="min-w-0">

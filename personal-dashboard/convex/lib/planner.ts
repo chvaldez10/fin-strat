@@ -89,6 +89,18 @@ export function accountsFor(ctx: QueryCtx | MutationCtx, ownerId: Id<"users">) {
     "accounts"
   );
 }
+export function accountFor(
+  ctx: QueryCtx | MutationCtx,
+  ownerId: Id<"users">,
+  accountId: string
+) {
+  return ctx.db
+    .query("moneyPlannerAccounts")
+    .withIndex("by_ownerId_and_id", (q) =>
+      q.eq("ownerId", ownerId).eq("id", accountId)
+    )
+    .unique();
+}
 export function seriesFor(ctx: QueryCtx | MutationCtx, ownerId: Id<"users">) {
   return bounded(
     ctx.db
@@ -98,6 +110,101 @@ export function seriesFor(ctx: QueryCtx | MutationCtx, ownerId: Id<"users">) {
     MAX_SERIES,
     "recurring schedule versions"
   );
+}
+
+export function currentSeriesFor(
+  ctx: QueryCtx | MutationCtx,
+  ownerId: Id<"users">
+) {
+  return bounded(
+    ctx.db
+      .query("moneyPlannerSeries")
+      .withIndex("by_ownerId_and_effectiveTo", (q) =>
+        q.eq("ownerId", ownerId).eq("effectiveTo", null)
+      )
+      .take(MAX_SERIES + 1),
+    MAX_SERIES,
+    "current recurring schedules"
+  );
+}
+
+export function historicalSeriesFor(
+  ctx: QueryCtx | MutationCtx,
+  ownerId: Id<"users">,
+  from: string,
+  until: string
+) {
+  return bounded(
+    ctx.db
+      .query("moneyPlannerSeries")
+      .withIndex("by_ownerId_and_effectiveTo", (q) =>
+        q.eq("ownerId", ownerId).gt("effectiveTo", `${from}-01`)
+      )
+      .filter((q) => q.lt(q.field("effectiveFrom"), `${until}-01`))
+      .take(MAX_SERIES + 1),
+    MAX_SERIES,
+    "schedule versions in this period"
+  );
+}
+
+export function paymentsForMonth(
+  ctx: QueryCtx | MutationCtx,
+  ownerId: Id<"users">,
+  month: string
+) {
+  return bounded(
+    ctx.db
+      .query("moneyPlannerPayments")
+      .withIndex("by_ownerId_and_month", (q) =>
+        q.eq("ownerId", ownerId).eq("month", month)
+      )
+      .take(MAX_MONTH_PAYMENTS + 1),
+    MAX_MONTH_PAYMENTS,
+    "monthly payments"
+  );
+}
+
+export async function movedOccurrencesForMonth(
+  ctx: QueryCtx | MutationCtx,
+  ownerId: Id<"users">,
+  month: string
+) {
+  const next = addMonths(month as `${number}-${number}`, 1);
+  const moved = await bounded(
+    ctx.db
+      .query("moneyPlannerPayments")
+      .withIndex("by_ownerId_and_originalDate", (q) =>
+        q
+          .eq("ownerId", ownerId)
+          .gte("originalDate", `${month}-01`)
+          .lt("originalDate", `${next}-01`)
+      )
+      .filter((q) =>
+        q.and(q.neq(q.field("month"), month), q.neq(q.field("seriesId"), null))
+      )
+      .take(MAX_MONTH_PAYMENTS + 1),
+    MAX_MONTH_PAYMENTS,
+    "rescheduled payments originating in this month"
+  );
+  return new Set(moved.map((payment) => payment.occurrenceKey));
+}
+
+export function activityForPayment(
+  ctx: QueryCtx | MutationCtx,
+  ownerId: Id<"users">,
+  paymentId: Id<"moneyPlannerPayments">
+) {
+  return ctx.db
+    .query("moneyActivityEntries")
+    .withIndex("by_ownerId_and_planId", (q) =>
+      q.eq("ownerId", ownerId).eq("planId", paymentId)
+    )
+    .unique();
+}
+
+export function checkMonthlyPaymentCount(count: number) {
+  if (count > MAX_MONTH_PAYMENTS)
+    throw new ConvexError("This month can hold up to 1000 payments.");
 }
 export function monthFor(
   ctx: QueryCtx | MutationCtx,
@@ -128,10 +235,18 @@ export async function checkPayment(
   checkMoney(values.amountCents);
   checkMoney(values.statementAmountCents);
   if (values.statementMonth) checkMonth(values.statementMonth);
-  const accounts = await accountsFor(ctx, ownerId);
-  const source = accounts.find((a) => a.id === values.accountId);
-  const target = accounts.find((a) => a.id === values.counterpartyId);
-  if ((values.accountId && !source) || (values.counterpartyId && !target))
+  const [source, target] = await Promise.all([
+    values.accountId === null
+      ? null
+      : accountFor(ctx, ownerId, values.accountId),
+    values.counterpartyId === null
+      ? null
+      : accountFor(ctx, ownerId, values.counterpartyId),
+  ]);
+  if (
+    (values.accountId !== null && !source) ||
+    (values.counterpartyId !== null && !target)
+  )
     throw new ConvexError("The selected account is unavailable.");
   if (values.isSubscription && values.kind !== "expense")
     throw new ConvexError("Subscriptions must be expenses.");
@@ -176,66 +291,74 @@ export async function materializeMonth(
   const record = await monthFor(ctx, settings.ownerId, month);
   if (record?.closed || record?.generatedRevision === settings.scheduleRevision)
     return;
-  const schedules = await seriesFor(ctx, settings.ownerId);
+  const ownerId = settings.ownerId;
+  const nextMonth = addMonths(month as `${number}-${number}`, 1);
+  const [current, historical, existing, moved] = await Promise.all([
+    currentSeriesFor(ctx, ownerId),
+    historicalSeriesFor(ctx, ownerId, month, nextMonth),
+    paymentsForMonth(ctx, ownerId, month),
+    movedOccurrencesForMonth(ctx, ownerId, month),
+  ]);
+  const schedules = [...current, ...historical];
   const generated = schedules.flatMap((schedule) =>
     schedulePayments(schedule, month)
   );
-  if (generated.length > MAX_MONTH_PAYMENTS)
-    throw new ConvexError("This month has more than 1000 payments.");
-  const existing = await bounded(
-    ctx.db
-      .query("moneyPlannerPayments")
-      .withIndex("by_ownerId_and_month", (q) =>
-        q.eq("ownerId", settings.ownerId).eq("month", month)
-      )
-      .take(MAX_MONTH_PAYMENTS + 1),
-    MAX_MONTH_PAYMENTS,
-    "monthly payments"
-  );
   const desired = new Map(generated.map((item) => [item.occurrenceKey, item]));
-  await Promise.all(
+  const existingKeys = new Set(
+    existing.map((payment) => payment.occurrenceKey)
+  );
+  const added = [...desired.values()].filter(
+    (next) =>
+      !existingKeys.has(next.occurrenceKey) && !moved.has(next.occurrenceKey)
+  );
+  const changes = await Promise.all(
     existing.map(async (old) => {
       if (!old.seriesId || old.modified || old.status !== "pending") return;
       const next = desired.get(old.occurrenceKey);
-      if (!next) await ctx.db.delete(old._id);
-      else if (
-        Object.entries(next.values).some(
+      if (
+        next &&
+        !Object.entries(next.values).some(
           ([key, value]) => old[key as keyof typeof next.values] !== value
         )
       )
-        await ctx.db.patch(old._id, {
+        return;
+      if (await activityForPayment(ctx, ownerId, old._id)) return;
+      return { old, next };
+    })
+  );
+  checkMonthlyPaymentCount(
+    existing.length -
+      changes.filter((change) => change && !change.next).length +
+      added.length
+  );
+  await Promise.all(
+    changes.map(async (change) => {
+      if (!change) return;
+      const { old, next } = change;
+      if (!next) await ctx.db.delete("moneyPlannerPayments", old._id);
+      else
+        await ctx.db.patch("moneyPlannerPayments", old._id, {
           ...next.values,
           revision: old.revision + 1,
         });
     })
   );
   await Promise.all(
-    [...desired.values()].map(async (next) => {
-      // The unique key follows the original occurrence, including rescheduled
-      // instances now displayed in another month. Never generate a second copy.
-      const prior = await ctx.db
-        .query("moneyPlannerPayments")
-        .withIndex("by_ownerId_and_occurrenceKey", (q) =>
-          q
-            .eq("ownerId", settings.ownerId)
-            .eq("occurrenceKey", next.occurrenceKey)
-        )
-        .unique();
-      if (!prior)
-        await ctx.db.insert("moneyPlannerPayments", {
-          ownerId: settings.ownerId,
-          ...next.values,
-          occurrenceKey: next.occurrenceKey,
-          seriesId: next.seriesId,
-          originalDate: next.originalDate,
-          month,
-          status: "pending",
-          paidOn: null,
-          modified: false,
-          carryForward: month >= settings.startMonth,
-          revision: 0,
-        });
-    })
+    added.map((next) =>
+      ctx.db.insert("moneyPlannerPayments", {
+        ownerId: settings.ownerId,
+        ...next.values,
+        occurrenceKey: next.occurrenceKey,
+        seriesId: next.seriesId,
+        originalDate: next.originalDate,
+        month,
+        status: "pending",
+        paidOn: null,
+        modified: false,
+        carryForward: month >= settings.startMonth,
+        revision: 0,
+      })
+    )
   );
   if (record)
     await ctx.db.patch(record._id, {

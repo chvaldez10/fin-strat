@@ -1,17 +1,46 @@
 import { ConvexError } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
-import { accountsFor, bounded, checkDate, checkMoney } from "./planner";
+import { accountFor, bounded, checkDate, checkMoney } from "./planner";
 import {
   categoryKind,
   DEFAULT_CATEGORIES,
   matchesStatement,
   type ActivityValues,
 } from "../../src/features/money-flow/planner/activity";
+import {
+  builtInCanvasGroupType,
+  canvasGroupTypes,
+} from "../../src/features/money-flow/planner/activity-group-types";
 
 export const MAX_ACTIVITY_ROWS = 1000;
 export const MAX_ACTIVITY_CATEGORIES = 80;
 type Ctx = QueryCtx | MutationCtx;
+
+export async function requireActivityCanvasAccount(
+  ctx: Ctx,
+  ownerId: Id<"users">,
+  accountId: string
+) {
+  const account = await accountFor(ctx, ownerId, accountId);
+  if (!account) throw new ConvexError("Choose an available account.");
+  return account;
+}
+
+export async function requireActivityGroupType(
+  ctx: Ctx,
+  ownerId: Id<"users">,
+  accountId: string,
+  groupId: Doc<"moneyActivityGroupItems">["groupId"]
+) {
+  const builtIn = builtInCanvasGroupType(groupId);
+  if (builtIn) return builtIn;
+  const id = ctx.db.normalizeId("moneyActivityGroups", groupId);
+  const group = id ? await ctx.db.get("moneyActivityGroups", id) : null;
+  if (!group || group.ownerId !== ownerId || group.accountId !== accountId)
+    throw new ConvexError("Choose a group on this account.");
+  return group.type;
+}
 
 export function activityMonth(ctx: Ctx, ownerId: Id<"users">, month: string) {
   return ctx.db
@@ -35,6 +64,20 @@ export async function activityCategories(ctx: Ctx, ownerId: Id<"users">) {
     ...DEFAULT_CATEGORIES,
     ...custom.map(({ _id, name, kind }) => ({ id: _id, name, kind })),
   ];
+}
+
+async function activityCategory(
+  ctx: Ctx,
+  ownerId: Id<"users">,
+  id: string | null
+) {
+  if (id === null) return null;
+  const builtin = DEFAULT_CATEGORIES.find((category) => category.id === id);
+  if (builtin) return builtin;
+  const categoryId = ctx.db.normalizeId("moneyActivityCategories", id);
+  if (!categoryId) return null;
+  const category = await ctx.db.get("moneyActivityCategories", categoryId);
+  return category?.ownerId === ownerId ? category : null;
 }
 
 export function activityEntries(ctx: Ctx, ownerId: Id<"users">, month: string) {
@@ -67,27 +110,39 @@ export async function validateActivity(
   ctx: MutationCtx,
   ownerId: Id<"users">,
   month: string,
-  values: ActivityValues
+  values: ActivityValues & Pick<Doc<"moneyActivityEntries">, "groupItemId">
 ) {
   validateStatementValues(month, values);
-  const [accounts, categories] = await Promise.all([
-    accountsFor(ctx, ownerId),
-    activityCategories(ctx, ownerId),
+  const [source, destination, category] = await Promise.all([
+    accountFor(ctx, ownerId, values.accountId),
+    values.destinationId === null
+      ? null
+      : accountFor(ctx, ownerId, values.destinationId),
+    activityCategory(ctx, ownerId, values.categoryId),
   ]);
-  const source = accounts.find((account) => account.id === values.accountId);
-  const destination = accounts.find(
-    (account) => account.id === values.destinationId
-  );
   if (!source || (values.destinationId !== null && !destination))
     throw new ConvexError("Choose an available account.");
   const kind = categoryKind(values.kind);
-  if (
-    kind
-      ? !categories.some(
-          (item) => item.id === values.categoryId && item.kind === kind
-        )
-      : values.categoryId !== null
-  )
+  if (values.groupItemId) {
+    const item = await ctx.db.get(
+      "moneyActivityGroupItems",
+      values.groupItemId
+    );
+    if (!item || item.ownerId !== ownerId || item.accountId !== source.id)
+      throw new ConvexError("Choose a group item on this account.");
+    const type = await requireActivityGroupType(
+      ctx,
+      ownerId,
+      source.id,
+      item.groupId
+    );
+    const group = canvasGroupTypes[type];
+    if (group.kind !== kind || values.categoryId !== group.categoryId)
+      throw new ConvexError(
+        "Choose a transaction type and category matching the group item."
+      );
+  }
+  if (kind ? category?.kind !== kind : values.categoryId !== null)
     throw new ConvexError("Choose a category that matches this activity.");
   if (
     source.kind === "credit" &&

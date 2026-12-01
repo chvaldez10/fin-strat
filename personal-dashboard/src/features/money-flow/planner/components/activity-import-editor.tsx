@@ -122,7 +122,8 @@ export function ActivityImportEditor({
             />
             <p className="text-xs text-muted-foreground">
               Use Date, Description and Amount columns, with YYYY-MM-DD dates
-              and signed CAD amounts.
+              and signed CAD amounts. Include a Transaction ID column when your
+              bank provides one.
             </p>
           </Field>
           <FormError message={fileError || preview?.error || action.error} />

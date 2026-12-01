@@ -5,8 +5,13 @@ import type {
   PlannerEdge,
 } from "../canvas-types";
 import { formatMoney } from "../calculations";
+import { displayDate } from "../formatting";
 import { HOUSEHOLD_CATEGORY, SUBSCRIPTIONS_CATEGORY_ID } from "./activity";
-import type { ActivityFilter } from "./activity-data";
+import type { ActivityFilter, SavedCanvasItem } from "./activity-data";
+import {
+  builtInCanvasGroupType,
+  canvasGroupTypes,
+} from "./activity-group-types";
 import type { ActivityWorkspaceData } from "./activity-workspace-data";
 import { activityAccountName } from "./activity-canvas-account";
 import type { FinancialAccount, Payment } from "./types";
@@ -29,13 +34,41 @@ export const activityGroups = {
   },
 } as const;
 
-export type ActivityGroup = keyof typeof activityGroups;
+type BuiltInActivityGroup = keyof typeof activityGroups;
+export type ActivityGroup = SavedCanvasItem["groupId"];
 export type ActivityCanvasView = "overview" | ActivityGroup;
+
+export function describeActivityGroup(
+  workspace: ActivityWorkspaceData,
+  id: ActivityCanvasView
+) {
+  if (id === "overview") return undefined;
+  const builtIn = builtInCanvasGroupType(id);
+  if (builtIn) {
+    const group = activityGroups[id as BuiltInActivityGroup];
+    return {
+      ...group,
+      type: builtIn,
+      filter: { ...group.filter, canvasGroupId: id },
+    };
+  }
+  const group = workspace.canvasGroups.get(id);
+  if (!group) return undefined;
+  const savings = group.type === "savings";
+  return {
+    label: group.name,
+    type: group.type,
+    filter: {
+      type: savings ? "savings" : "spending",
+      canvasGroupId: id,
+    } satisfies ActivityFilter,
+    amountCaption: savings ? "Contributed this month" : "Paid this month",
+  };
+}
 
 type ActivityFlowItem = {
   id: string;
   incoming?: boolean;
-  source?: string;
   data: MoneyCanvasNode["data"];
 } & (
   | {
@@ -68,11 +101,12 @@ function scheduledAmount(plans: readonly Payment[]) {
 
 function activityGroupAmount(
   view: ActivityGroup,
-  { totals, household, expenses }: ActivityWorkspaceData
+  { implicitTotals, household, expenses, groupAmounts }: ActivityWorkspaceData
 ) {
   if (view === "household") return household.paid;
   if (view === "expenses") return expenses.spent;
-  return totals.saved;
+  const amount = groupAmounts.get(view) ?? 0;
+  return view === "savings" ? implicitTotals.saved + amount : amount;
 }
 
 function plannedCharges(plans: readonly Payment[]) {
@@ -82,42 +116,45 @@ function plannedCharges(plans: readonly Payment[]) {
   return `${amount} · ${label}`;
 }
 
-const subscriptionBranch = `budget-${SUBSCRIPTIONS_CATEGORY_ID}`;
-
 function subscriptionFlowItems(
-  subscriptions: ActivityWorkspaceData["subscriptions"]
+  { subscriptions, accountNames }: ActivityWorkspaceData,
+  account?: FinancialAccount
 ): ActivityFlowItem[] {
-  return Array.from(subscriptions, ([id, subscription]) => {
-    const { name, accountId, recorded, scheduled, markedPaid, paid } =
-      subscription;
-    const status = [
-      scheduledAmount(scheduled),
-      markedPaid && "Marked paid in planner",
-      !recorded.length &&
-        !scheduled.length &&
-        !markedPaid &&
-        "No charge this month",
-      !accountId && "Account not assigned",
-    ]
-      .filter(Boolean)
-      .join(" · ");
+  const ordered = Array.from(subscriptions).sort(
+    ([, a], [, b]) =>
+      a.date.localeCompare(b.date) || a.name.localeCompare(b.name)
+  );
+  return ordered.map(([id, { name, date, accountId, entry, payment }]) => {
+    const payingAccount = accountId
+      ? accountNames.get(accountId)
+      : "Account not assigned";
+    const amountCaption = entry
+      ? entry.kind === "refund"
+        ? "Refund recorded"
+        : "Recorded"
+      : payment.status === "paid"
+        ? "Marked paid in planner"
+        : payment.estimated
+          ? "Scheduled estimate"
+          : "Scheduled";
     return {
       id: `subscription-${encodeURIComponent(id)}`,
-      source: subscriptionBranch,
       filter: {
         type: "spending",
-        categoryId: SUBSCRIPTIONS_CATEGORY_ID,
         subscriptionId: id,
       },
-      initialView:
-        !recorded.length && scheduled.length ? "scheduled" : undefined,
+      initialView: payment?.status === "pending" ? "scheduled" : undefined,
       data: {
         kind: "expense",
-        caption: "Subscription",
+        caption: `Subscription · ${displayDate(date)}`,
         label: name,
-        monthlyAmountCents: paid,
-        amountCaption: "Recorded this month",
-        note: status || undefined,
+        monthlyAmountCents: entry
+          ? entry.kind === "refund"
+            ? -entry.amountCents
+            : entry.amountCents
+          : (payment.amountCents ?? undefined),
+        amountCaption,
+        note: account ? undefined : payingAccount,
       },
     };
   });
@@ -125,25 +162,25 @@ function subscriptionFlowItems(
 
 function activityGroupItems(
   workspace: ActivityWorkspaceData,
-  view: Exclude<ActivityGroup, "household">
+  view: "expenses" | "savings",
+  account?: FinancialAccount
 ): ActivityFlowItem[] {
-  const { totals, activity, scheduledExpenses, subscriptions } = workspace;
+  const { categoryBuckets, categoryEntries, scheduledExpenses } = workspace;
   const savings = view === "savings";
   const type = savings ? "savings" : "spending";
   const kind = savings ? "savings" : "expense";
   const amountCaption = savings ? "Contributed" : "Spent this month";
-  const items: ActivityFlowItem[] = [];
-  const categories = new Set(totals.buckets.map((bucket) => bucket.id));
-  for (const bucket of totals.buckets) {
-    if (bucket.kind !== kind || bucket.id === HOUSEHOLD_CATEGORY.id) continue;
-    const scheduled = savings ? undefined : scheduledExpenses.get(bucket.id);
-    const subscription = bucket.id === SUBSCRIPTIONS_CATEGORY_ID;
+  const items = savings ? [] : subscriptionFlowItems(workspace, account);
+  const categories = new Set(categoryBuckets.map((bucket) => bucket.id));
+  for (const bucket of categoryBuckets) {
     if (
-      !bucket.hasActivity &&
-      !scheduled?.length &&
-      !(subscription && subscriptions.size)
+      bucket.kind !== kind ||
+      bucket.id === HOUSEHOLD_CATEGORY.id ||
+      bucket.id === SUBSCRIPTIONS_CATEGORY_ID
     )
       continue;
+    const scheduled = savings ? undefined : scheduledExpenses.get(bucket.id);
+    if (!bucket.hasActivity && !scheduled?.length) continue;
     items.push({
       id: `budget-${bucket.id}`,
       filter: { type, categoryId: bucket.id },
@@ -151,20 +188,15 @@ function activityGroupItems(
       data: {
         kind: savings ? "account" : "expense",
         label: bucket.name,
-        caption: savings ? "Savings" : "Expense group",
+        caption: savings ? "Savings" : "Category",
         monthlyAmountCents: bucket.actual,
         amountCaption,
-        note:
-          scheduled &&
-          (subscription
-            ? scheduledAmount(scheduled)
-            : plannedCharges(scheduled)),
-        showOutput: subscription && subscriptions.size > 0,
+        note: scheduled && plannedCharges(scheduled),
       },
     });
   }
 
-  const entries = activity.entries.filter(
+  const entries = categoryEntries.filter(
     (entry) =>
       (entry.kind === kind || (!savings && entry.kind === "refund")) &&
       !categories.has(entry.categoryId ?? "")
@@ -189,7 +221,6 @@ function activityGroupItems(
       },
     });
   }
-  if (!savings) items.push(...subscriptionFlowItems(subscriptions));
   return items;
 }
 
@@ -216,11 +247,41 @@ export function activityFlowItems(
   view: ActivityCanvasView,
   account?: FinancialAccount
 ): ActivityFlowItem[] {
-  if (view === "household") return householdFlowItems(workspace);
-  if (view !== "overview") return activityGroupItems(workspace, view);
+  if (view !== "overview") {
+    const group = describeActivityGroup(workspace, view);
+    if (!group) return [];
+    const items =
+      view === "household"
+        ? householdFlowItems(workspace)
+        : view === "expenses"
+          ? activityGroupItems(workspace, "expenses", account)
+          : view === "savings"
+            ? activityGroupItems(workspace, "savings")
+            : [];
+    for (const id of workspace.itemsByGroup.get(view) ?? []) {
+      const item = workspace.canvasItems.get(id);
+      if (!item) continue;
+      items.push({
+        id: `canvas-item-${id}`,
+        filter: { ...group.filter, canvasItemId: id },
+        initialView:
+          item.scheduled.length && !item.records.length
+            ? "scheduled"
+            : undefined,
+        data: {
+          kind: group.type === "savings" ? "account" : "expense",
+          label: item.item.name,
+          caption: canvasGroupTypes[group.type].name,
+          monthlyAmountCents: item.amount,
+          amountCaption: group.amountCaption,
+          note: scheduledAmount(item.scheduled),
+        },
+      });
+    }
+    return items;
+  }
   const {
     totals,
-    activity,
     cardPayments,
     transfersSent,
     transfersReceived,
@@ -228,7 +289,20 @@ export function activityFlowItems(
     expenses,
   } = workspace;
   const items: ActivityFlowItem[] = [];
-  if (account?.kind !== "credit") {
+  for (const [incomeSource, income] of workspace.incomeSources) {
+    items.push({
+      id: `income-source-${encodeURIComponent(incomeSource)}`,
+      incoming: true,
+      filter: { type: "income", incomeSource },
+      data: {
+        kind: "income",
+        label: income.name,
+        monthlyAmountCents: income.amount,
+        amountCaption: "Recorded this month",
+      },
+    });
+  }
+  if (account?.kind !== "credit" && !workspace.incomeSources.size)
     items.push({
       id: "recorded-income",
       incoming: true,
@@ -240,16 +314,15 @@ export function activityFlowItems(
         amountCaption: "Recorded this month",
       },
     });
-  }
 
   for (const group of ["household", "expenses", "savings"] as const) {
     const savings = group === "savings";
-    if (savings && !activity.entries.some((entry) => entry.kind === "savings"))
-      continue;
+    if (savings && account?.kind === "credit") continue;
     if (
       group === "household" &&
       account?.kind === "credit" &&
-      !household.bills.size
+      !household.bills.size &&
+      !workspace.itemsByGroup.has("household")
     )
       continue;
     const scheduled =
@@ -265,6 +338,21 @@ export function activityFlowItems(
         monthlyAmountCents: activityGroupAmount(group, workspace),
         amountCaption,
         note: savings ? undefined : scheduledAmount(scheduled),
+      },
+    });
+  }
+  for (const group of workspace.canvasGroups.values()) {
+    const definition = describeActivityGroup(workspace, group.id);
+    if (!definition) continue;
+    items.push({
+      id: `canvas-group-${group.id}`,
+      group: group.id,
+      data: {
+        kind: group.type === "savings" ? "account" : "expense",
+        caption: canvasGroupTypes[group.type].name,
+        label: group.name,
+        monthlyAmountCents: activityGroupAmount(group.id, workspace),
+        amountCaption: definition.amountCaption,
       },
     });
   }
@@ -317,6 +405,55 @@ export function activityFlowItems(
   return items;
 }
 
+type CanvasPoint = CanvasPositions[string];
+
+function occupiedSlots() {
+  const width = 220;
+  const height = 147;
+  const columns = new Map<number, Map<number, CanvasPoint[]>>();
+  return {
+    add(point: CanvasPoint) {
+      const x = Math.floor(point.x / width);
+      const y = Math.floor(point.y / height);
+      let column = columns.get(x);
+      if (!column) {
+        column = new Map();
+        columns.set(x, column);
+      }
+      const cell = column.get(y);
+      if (cell) cell.push(point);
+      else column.set(y, [point]);
+    },
+    overlaps(point: CanvasPoint) {
+      for (
+        let x = Math.floor((point.x - width) / width);
+        x <= Math.floor((point.x + width) / width);
+        x++
+      ) {
+        const column = columns.get(x);
+        if (!column) continue;
+        for (
+          let y = Math.floor((point.y - height) / height);
+          y <= Math.floor((point.y + height) / height);
+          y++
+        ) {
+          if (
+            column
+              .get(y)
+              ?.some(
+                (other) =>
+                  Math.abs(other.x - point.x) < width &&
+                  Math.abs(other.y - point.y) < height
+              )
+          )
+            return true;
+        }
+      }
+      return false;
+    },
+  };
+}
+
 export function projectActivityCanvas(
   workspace: ActivityWorkspaceData,
   view: ActivityCanvasView,
@@ -324,11 +461,10 @@ export function projectActivityCanvas(
   items: readonly ActivityFlowItem[],
   positions: CanvasPositions
 ): CanvasProjection {
-  const group = view === "overview" ? undefined : activityGroups[view];
+  const group = describeActivityGroup(workspace, view);
   const center = group ? `${view}-center` : "center";
   const inbound = items.filter((item) => item.incoming);
-  const outbound = items.filter((item) => !item.incoming && !item.source);
-  const children = items.filter((item) => item.source);
+  const outbound = items.filter((item) => !item.incoming);
   const centerPosition = positions[center] ?? {
     x: 270,
     y: 40 + Math.min(2, (outbound.length - 1) / 2) * 164,
@@ -352,8 +488,8 @@ export function projectActivityCanvas(
               : "Monthly activity",
         label: group?.label ?? activityAccountName(account),
         note:
-          view !== "overview"
-            ? `${formatMoney(activityGroupAmount(view, workspace))} ${activityGroups[view].amountCaption.toLowerCase()}`
+          group && view !== "overview"
+            ? `${formatMoney(activityGroupAmount(view, workspace))} ${group.amountCaption.toLowerCase()}`
             : account?.balanceUpdatedAt != null
               ? `${formatMoney(account.balanceCents)} ${account.kind === "credit" ? "recorded amount owed" : "recorded balance"}`
               : undefined,
@@ -361,21 +497,18 @@ export function projectActivityCanvas(
     },
   ];
   const edges: PlannerEdge[] = [];
-  const nodePositions = new Map([[center, centerPosition]]);
-  const occupied = [
-    centerPosition,
-    ...items.flatMap(({ id }) => (positions[id] ? [positions[id]] : [])),
-  ];
+  const occupied = occupiedSlots();
+  occupied.add(centerPosition);
+  for (const { id } of items) {
+    if (positions[id]) occupied.add(positions[id]);
+  }
 
   for (const [group, incoming] of [
     [inbound, true],
     [outbound, false],
-    [children, false],
   ] as const) {
     let slot = 0;
     for (const item of group) {
-      const source = item.source ?? center;
-      const origin = nodePositions.get(source) ?? centerPosition;
       let position = positions[item.id];
       if (!position) {
         do {
@@ -386,19 +519,12 @@ export function projectActivityCanvas(
                 y: centerPosition.y + (row % 5) * 164,
               }
             : {
-                x: origin.x + 270 + Math.floor(row / 5) * 260,
-                y: (item.source ? origin.y : 40) + (row % 5) * 164,
+                x: centerPosition.x + 270 + Math.floor(row / 5) * 260,
+                y: 40 + (row % 5) * 164,
               };
-        } while (
-          occupied.some(
-            (other) =>
-              Math.abs(other.x - position.x) < 220 &&
-              Math.abs(other.y - position.y) < 147
-          )
-        );
-        occupied.push(position);
+        } while (occupied.overlaps(position));
+        occupied.add(position);
       }
-      nodePositions.set(item.id, position);
       nodes.push({
         id: item.id,
         type: item.data.kind,
@@ -410,7 +536,7 @@ export function projectActivityCanvas(
       });
       edges.push({
         id: `edge-${item.id}`,
-        source: item.incoming ? item.id : source,
+        source: item.incoming ? item.id : center,
         target: item.incoming ? center : item.id,
         type: "planner",
         data: {

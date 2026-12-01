@@ -60,14 +60,20 @@ export function parseActivityCsv(
     ["description", "memo"].includes(key)
   );
   const amountIndex = keys.indexOf("amount");
+  const sourceIdIndex = keys.findIndex((key) =>
+    ["transaction id", "transaction identifier"].includes(key)
+  );
   if (Math.min(dateIndex, descriptionIndex, amountIndex) < 0)
     throw new Error("Use a CSV with Date, Description and Amount columns.");
   let outsideMonth = 0;
-  const rows: (Omit<StatementRow, "accountId"> & { description: string })[] =
-    [];
+  const rows: (Omit<StatementRow, "accountId"> & {
+    description: string;
+    sourceId?: string;
+  })[] = [];
   for (const [index, record] of records.entries()) {
     const date = record[dateIndex],
-      description = record[descriptionIndex];
+      description = record[descriptionIndex],
+      sourceId = record[sourceIdIndex]?.trim();
     if (record.length !== header.length || !parseDateOnly(date))
       throw new Error(
         `Record ${index + 1} needs the same columns as the header and a YYYY-MM-DD date.`
@@ -93,11 +99,16 @@ export function parseActivityCsv(
       throw new Error(
         `Record ${index + 1} needs a description and a valid nonzero amount.`
       );
+    if (sourceId && sourceId.length > 180)
+      throw new Error(
+        `Record ${index + 1} has a transaction ID longer than 180 characters.`
+      );
     rows.push({
       date,
       description,
       amountCents: Math.abs(cents),
       direction: cents < 0 === (outflowSign === "negative") ? "out" : "in",
+      ...(sourceId ? { sourceId } : {}),
     });
   }
   if (!rows.length)

@@ -67,11 +67,7 @@ export function ActivityHomePage({
     return <PlannerLoading error={planner.error} onRetry={planner.retry} />;
   const anchor = metadata.accounts[0];
   const accounts = data?.accounts ?? [];
-  const account = activityCanvasAccount(
-    accounts,
-    choice.accountId,
-    metadata.root?.view.selectedAccountId
-  );
+  const account = activityCanvasAccount(accounts, choice.accountId);
   const accountControl = accounts.length > 0 && (
     <AccountSwitcher
       ariaLabel="Choose activity account"
@@ -113,7 +109,6 @@ export function ActivityHomePage({
       data={activity}
       accounts={data.accounts}
       plans={data.entries}
-      schedules={data.scheduleVersions}
       account={account}
       openExpenses={openExpenses}
       accountControl={accountControl}

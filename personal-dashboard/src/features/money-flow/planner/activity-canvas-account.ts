@@ -8,16 +8,11 @@ export function activityAccountKey(account: FinancialAccount) {
 
 export function activityCanvasAccount(
   accounts: readonly FinancialAccount[],
-  selection: string,
-  preferred?: string
+  selection: string
 ) {
-  if (selection === ALL_ACCOUNTS) return undefined;
-  return (
-    accounts.find(
-      (account) => activityAccountKey(account) === (selection || preferred)
-    ) ??
-    accounts.find((account) => account.kind === "chequing") ??
-    accounts[0]
+  return accounts.find(
+    (account) =>
+      activityAccountKey(account) === selection || account.id === selection
   );
 }
 

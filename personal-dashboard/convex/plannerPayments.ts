@@ -7,7 +7,9 @@ import {
   ownedPayment,
   checkDate,
   monthFor,
-  MAX_MONTH_PAYMENTS,
+  activityForPayment,
+  checkMonthlyPaymentCount,
+  paymentsForMonth,
   canvasWriteSession,
   checkCanvasWrite,
 } from "./lib/planner";
@@ -60,6 +62,14 @@ export const save = mutation({
         throw new ConvexError(
           "Reopen the payment's original month before changing it."
         );
+      if (await activityForPayment(ctx, user._id, item._id))
+        throw new ConvexError(
+          "This payment has recorded activity. Edit the recorded transaction in Activity."
+        );
+      if (item.month !== month)
+        checkMonthlyPaymentCount(
+          (await paymentsForMonth(ctx, user._id, month)).length + 1
+        );
       await ctx.db.patch(item._id, {
         ...args.values,
         month,
@@ -69,14 +79,9 @@ export const save = mutation({
       });
       return item._id;
     }
-    const count = await ctx.db
-      .query("moneyPlannerPayments")
-      .withIndex("by_ownerId_and_month", (q) =>
-        q.eq("ownerId", user._id).eq("month", month)
-      )
-      .take(MAX_MONTH_PAYMENTS);
-    if (count.length >= MAX_MONTH_PAYMENTS)
-      throw new ConvexError("This month already contains 1000 payments.");
+    checkMonthlyPaymentCount(
+      (await paymentsForMonth(ctx, user._id, month)).length + 1
+    );
     return ctx.db.insert("moneyPlannerPayments", {
       ownerId: user._id,
       ...args.values,
@@ -113,6 +118,13 @@ export const setStatus = mutation({
       args.expectedRevision
     );
     await checkCanvasWrite(ctx, args.canvas);
+    if (
+      args.status === "skipped" &&
+      (await activityForPayment(ctx, user._id, item._id))
+    )
+      throw new ConvexError(
+        "Remove or unlink the recorded transaction before skipping its scheduled payment."
+      );
     if (args.status === "paid") {
       if (!args.paidOn) throw new ConvexError("Choose when this was paid.");
       checkDate(args.paidOn);

@@ -5,10 +5,13 @@ import { requireUser } from "./permissions";
 import {
   activityCategoryKind,
   activityValues,
+  canvasGroupId,
+  canvasGroupType,
   statementDirection,
 } from "./activitySchema";
 import {
-  accountsFor,
+  activityForPayment,
+  bounded,
   canvasWriteSession,
   checkCanvasWrite,
   checkDate,
@@ -27,6 +30,8 @@ import {
   MAX_ACTIVITY_ROWS,
   ownedActivity,
   pendingImport,
+  requireActivityCanvasAccount,
+  requireActivityGroupType,
   validateActivity,
   validateStatementValues,
 } from "./lib/activity";
@@ -35,6 +40,176 @@ import {
   matchesScheduledActivity,
   matchesStatement,
 } from "../src/features/money-flow/planner/activity";
+import { canvasGroupTypes } from "../src/features/money-flow/planner/activity-group-types";
+
+const MAX_CANVAS_GROUPS = 500;
+const MAX_CANVAS_ITEMS = 2000;
+
+function canvasName(input: string) {
+  const name = input.trim().replace(/\s+/g, " ");
+  if (!name || name.length > 60)
+    throw new ConvexError("Enter a name up to 60 characters.");
+  return { name, nameKey: name.toLowerCase() };
+}
+
+export const getCanvas = query({
+  args: { accountId: v.optional(v.string()) },
+  handler: async (ctx, { accountId }) => {
+    const user = await requireUser(ctx);
+    if (accountId) await requireActivityCanvasAccount(ctx, user._id, accountId);
+    const [groups, items] = await Promise.all([
+      bounded(
+        ctx.db
+          .query("moneyActivityGroups")
+          .withIndex("by_ownerId_and_accountId_and_nameKey", (q) =>
+            accountId
+              ? q.eq("ownerId", user._id).eq("accountId", accountId)
+              : q.eq("ownerId", user._id)
+          )
+          .take(MAX_CANVAS_GROUPS + 1),
+        MAX_CANVAS_GROUPS,
+        "canvas groups"
+      ),
+      bounded(
+        ctx.db
+          .query("moneyActivityGroupItems")
+          .withIndex("by_ownerId_and_accountId_and_groupId_and_nameKey", (q) =>
+            accountId
+              ? q.eq("ownerId", user._id).eq("accountId", accountId)
+              : q.eq("ownerId", user._id)
+          )
+          .take(MAX_CANVAS_ITEMS + 1),
+        MAX_CANVAS_ITEMS,
+        "canvas items"
+      ),
+    ]);
+    return {
+      groups: groups.map(({ _id, accountId, name, type }) => ({
+        id: _id,
+        accountId,
+        name,
+        type,
+      })),
+      items: items.map(({ _id, accountId, groupId, name }) => ({
+        id: _id,
+        accountId,
+        groupId,
+        name,
+      })),
+    };
+  },
+});
+
+export const addCanvasGroup = mutation({
+  args: {
+    accountId: v.string(),
+    name: v.string(),
+    type: canvasGroupType,
+    canvas: canvasWriteSession,
+  },
+  handler: async (ctx, { accountId, name: input, type, canvas }) => {
+    const user = await requireUser(ctx);
+    await checkCanvasWrite(ctx, canvas);
+    const account = await requireActivityCanvasAccount(
+      ctx,
+      user._id,
+      accountId
+    );
+    if (account.kind === "credit" && type === "savings")
+      throw new ConvexError("Choose a bank account for a savings group.");
+    const { name, nameKey } = canvasName(input);
+    if (
+      Object.values(canvasGroupTypes).some(
+        (group) => group.name.toLowerCase() === nameKey
+      )
+    )
+      throw new ConvexError(
+        "Choose a different name from the built-in groups."
+      );
+    const existing = await ctx.db
+      .query("moneyActivityGroups")
+      .withIndex("by_ownerId_and_accountId_and_nameKey", (q) =>
+        q
+          .eq("ownerId", user._id)
+          .eq("accountId", accountId)
+          .eq("nameKey", nameKey)
+      )
+      .unique();
+    if (existing?.type === type) return existing._id;
+    if (existing)
+      throw new ConvexError(
+        "A group with this name already exists on the account."
+      );
+    const groups = await ctx.db
+      .query("moneyActivityGroups")
+      .withIndex("by_ownerId_and_accountId_and_nameKey", (q) =>
+        q.eq("ownerId", user._id)
+      )
+      .take(MAX_CANVAS_GROUPS);
+    if (groups.length >= MAX_CANVAS_GROUPS)
+      throw new ConvexError("You have reached the canvas group limit.");
+    return ctx.db.insert("moneyActivityGroups", {
+      ownerId: user._id,
+      accountId,
+      name,
+      nameKey,
+      type,
+    });
+  },
+});
+
+export const addCanvasItem = mutation({
+  args: {
+    accountId: v.string(),
+    groupId: canvasGroupId,
+    name: v.string(),
+    canvas: canvasWriteSession,
+  },
+  handler: async (ctx, { accountId, groupId, name: input, canvas }) => {
+    const user = await requireUser(ctx);
+    await checkCanvasWrite(ctx, canvas);
+    const account = await requireActivityCanvasAccount(
+      ctx,
+      user._id,
+      accountId
+    );
+    const type = await requireActivityGroupType(
+      ctx,
+      user._id,
+      accountId,
+      groupId
+    );
+    if (account.kind === "credit" && type === "savings")
+      throw new ConvexError("Choose a bank account for a savings item.");
+    const { name, nameKey } = canvasName(input);
+    const existing = await ctx.db
+      .query("moneyActivityGroupItems")
+      .withIndex("by_ownerId_and_accountId_and_groupId_and_nameKey", (q) =>
+        q
+          .eq("ownerId", user._id)
+          .eq("accountId", accountId)
+          .eq("groupId", groupId)
+          .eq("nameKey", nameKey)
+      )
+      .unique();
+    if (existing) return existing._id;
+    const items = await ctx.db
+      .query("moneyActivityGroupItems")
+      .withIndex("by_ownerId_and_accountId_and_groupId_and_nameKey", (q) =>
+        q.eq("ownerId", user._id)
+      )
+      .take(MAX_CANVAS_ITEMS);
+    if (items.length >= MAX_CANVAS_ITEMS)
+      throw new ConvexError("You have reached the canvas item limit.");
+    return ctx.db.insert("moneyActivityGroupItems", {
+      ownerId: user._id,
+      accountId,
+      groupId,
+      name,
+      nameKey,
+    });
+  },
+});
 
 export const getMonth = query({
   args: { month: v.string() },
@@ -185,16 +360,19 @@ export const saveEntry = mutation({
     await checkCanvasWrite(ctx, args.canvas);
     if (!/^[a-f0-9-]{36}$/.test(args.requestId))
       throw new ConvexError("Reopen the editor before saving.");
-    const values = {
-      ...args.values,
-      description: args.values.description.trim(),
-    };
-    await validateActivity(ctx, ownerId, args.month, values);
     const old = args.id
       ? await ownedActivity(ctx, ownerId, args.id, args.expectedRevision)
       : null;
     if (old && old.month !== args.month)
       throw new ConvexError("Open the transaction's month before editing.");
+    const values = {
+      ...args.values,
+      ...(args.values.groupItemId === undefined && old?.groupItemId
+        ? { groupItemId: old.groupItemId }
+        : {}),
+      description: args.values.description.trim(),
+    };
+    await validateActivity(ctx, ownerId, args.month, values);
     if (!old) {
       const prior = await ctx.db
         .query("moneyActivityEntries")
@@ -227,12 +405,7 @@ export const saveEntry = mutation({
         throw new ConvexError(
           "Choose a transaction matching this scheduled payment."
         );
-      const recorded = await ctx.db
-        .query("moneyActivityEntries")
-        .withIndex("by_ownerId_and_planId", (q) =>
-          q.eq("ownerId", ownerId).eq("planId", args.planId)
-        )
-        .unique();
+      const recorded = await activityForPayment(ctx, ownerId, args.planId);
       if (recorded)
         throw new ConvexError(
           "This scheduled payment already has a recorded transaction."
@@ -318,6 +491,7 @@ export const importRows = mutation({
         description: v.string(),
         amountCents: v.number(),
         direction: statementDirection,
+        sourceId: v.optional(v.string()),
       })
     ),
   },
@@ -328,15 +502,21 @@ export const importRows = mutation({
     await checkCanvasWrite(ctx, args.canvas);
     if (!args.rows.length || args.rows.length > 500)
       throw new ConvexError("Import between 1 and 500 transactions at a time.");
-    if (
-      !(await accountsFor(ctx, ownerId)).some(
-        (row) => row.id === args.accountId
-      )
-    )
-      throw new ConvexError("Choose an available account.");
+    await requireActivityCanvasAccount(ctx, ownerId, args.accountId);
     const occurrences = new Map<string, number>();
+    const sourceIds = new Set<string>();
     const rows = args.rows.map((input) => {
-      const row = { ...input, description: input.description.trim() };
+      const sourceId = input.sourceId?.trim();
+      if (sourceId && (sourceId.length > 180 || sourceIds.has(sourceId)))
+        throw new ConvexError(
+          "Each transaction ID must be unique in the statement and at most 180 characters."
+        );
+      if (sourceId) sourceIds.add(sourceId);
+      const row = {
+        ...input,
+        description: input.description.trim(),
+        sourceId: sourceId || undefined,
+      };
       validateStatementValues(args.month, row);
       const key = JSON.stringify([
         args.accountId,
@@ -350,25 +530,73 @@ export const importRows = mutation({
       return { ...row, fingerprint: `${key}:${occurrence}` };
     });
     const lookedUp = await Promise.all(
-      rows.map(async (row) => ({
-        row,
-        existing: await ctx.db
+      rows.map(async (row) => {
+        if (row.sourceId) {
+          const sourceId = row.sourceId;
+          const match = await ctx.db
+            .query("moneyActivityImports")
+            .withIndex("by_ownerId_and_accountId_and_sourceId", (q) =>
+              q
+                .eq("ownerId", ownerId)
+                .eq("accountId", args.accountId)
+                .eq("sourceId", sourceId)
+            )
+            .unique();
+          if (match) {
+            if (
+              match.date !== row.date ||
+              match.amountCents !== row.amountCents ||
+              match.direction !== row.direction
+            )
+              throw new ConvexError(
+                "A transaction ID was already imported with different details. Check the statement before importing it again."
+              );
+            return { row, existing: match };
+          }
+        }
+        const legacy = await ctx.db
           .query("moneyActivityImports")
           .withIndex("by_ownerId_and_fingerprint", (q) =>
             q.eq("ownerId", ownerId).eq("fingerprint", row.fingerprint)
           )
-          .unique(),
-      }))
+          .unique();
+        if (
+          row.sourceId &&
+          legacy?.sourceId &&
+          legacy.sourceId !== row.sourceId
+        )
+          return {
+            row: {
+              ...row,
+              fingerprint: JSON.stringify([
+                "external",
+                args.accountId,
+                row.sourceId,
+              ]),
+            },
+            existing: null,
+          };
+        return { row, existing: legacy };
+      })
     );
     const fresh = lookedUp
       .filter(({ existing }) => !existing)
       .map(({ row }) => row);
-    if (!fresh.length) return { added: 0, duplicates: rows.length };
     if (
+      fresh.length &&
       (await activityImports(ctx, ownerId, args.month)).length + fresh.length >
-      MAX_ACTIVITY_ROWS
+        MAX_ACTIVITY_ROWS
     )
       throw new ConvexError("This month has reached its import limit.");
+    await Promise.all(
+      lookedUp.map(async ({ row, existing }) => {
+        if (row.sourceId && existing && !existing.sourceId)
+          await ctx.db.patch("moneyActivityImports", existing._id, {
+            sourceId: row.sourceId,
+          });
+      })
+    );
+    if (!fresh.length) return { added: 0, duplicates: rows.length };
     await Promise.all(
       fresh.map((row) =>
         ctx.db.insert("moneyActivityImports", {

@@ -1,5 +1,17 @@
-import { useCallback, useMemo, useState, type ReactNode } from "react";
-import { BackgroundVariant, Controls, ReactFlow } from "@xyflow/react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import {
+  BackgroundVariant,
+  Controls,
+  ReactFlow,
+  type ReactFlowInstance,
+} from "@xyflow/react";
 import { ChevronLeft, List, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { MonthPicker } from "@/components/ui/month-picker";
@@ -13,7 +25,7 @@ import { activityAccountName } from "../activity-canvas-account";
 import type { ActivityFilter } from "../activity-data";
 import {
   activityFlowItems,
-  activityGroups,
+  describeActivityGroup,
   projectActivityCanvas,
   type ActivityCanvasView,
 } from "../activity-projection";
@@ -35,9 +47,13 @@ export function ActivityCanvas({
   accountControl,
   hasAccounts,
   workspace,
+  revealNode,
   summary,
   onActivity,
   onLogBill,
+  onAddIncome,
+  onAddGroup,
+  onAddItem,
 }: Readonly<{
   frame?: CanvasFrameState;
   month: string;
@@ -47,17 +63,27 @@ export function ActivityCanvas({
   accountControl?: ReactNode;
   hasAccounts: boolean;
   workspace: ActivityWorkspaceData;
+  revealNode?: string;
   summary: ReactNode;
   onActivity: (filter?: ActivityFilter, view?: "scheduled") => void;
   onLogBill?: () => void;
+  onAddIncome?: () => void;
+  onAddGroup?: () => void;
+  onAddItem?: (
+    id: Exclude<ActivityCanvasView, "overview">,
+    name: string
+  ) => void;
 }>) {
   const accountId = account?.id;
   const [selection, setSelection] = useState<{
     accountId?: string;
     view: ActivityCanvasView;
   }>(() => ({ accountId, view: openExpenses ? "expenses" : "overview" }));
-  const view = selection?.accountId === accountId ? selection.view : "overview";
-  const group = view === "overview" ? undefined : activityGroups[view];
+  const view =
+    selection.accountId === accountId || selection.view === "expenses"
+      ? selection.view
+      : "overview";
+  const group = describeActivityGroup(workspace, view);
   const openView = (next: ActivityCanvasView) =>
     setSelection({ accountId, view: next });
   const openGroupTransactions = () => {
@@ -76,6 +102,20 @@ export function ActivityCanvas({
     () => (frame ? null : project({})),
     [frame, project]
   );
+  const fallbackFlow =
+    useRef<ReactFlowInstance<MoneyCanvasNode, PlannerEdge>>(null);
+  const revealedNode = useRef<string>(null);
+  useEffect(() => {
+    if (
+      fallbackFlow.current &&
+      revealNode &&
+      revealNode !== revealedNode.current &&
+      fallback?.nodes.some((node) => node.id === revealNode)
+    ) {
+      revealedNode.current = revealNode;
+      void fallbackFlow.current.fitView({ padding: 0.2 });
+    }
+  }, [fallback, revealNode]);
   const activate = (id: string) => {
     if (id === "center") onActivity();
     else if (id === `${view}-center`) openGroupTransactions();
@@ -104,14 +144,29 @@ export function ActivityCanvas({
       {accountControl && (
         <div className="w-full sm:w-auto">{accountControl}</div>
       )}
+      {group && view !== "overview" && onAddItem && (
+        <Button size="sm" onClick={() => onAddItem(view, group.label)}>
+          <Plus aria-hidden="true" /> Add item
+        </Button>
+      )}
       {view === "household" && onLogBill && (
-        <Button size="sm" onClick={onLogBill}>
+        <Button size="sm" variant="outline" onClick={onLogBill}>
           <Plus aria-hidden="true" /> Log bill
         </Button>
       )}
       {group && (
         <Button size="sm" variant="outline" onClick={openGroupTransactions}>
           <List aria-hidden="true" /> View transactions
+        </Button>
+      )}
+      {!group && onAddIncome && (
+        <Button size="sm" variant="outline" onClick={onAddIncome}>
+          <Plus aria-hidden="true" /> Add income
+        </Button>
+      )}
+      {!group && onAddGroup && (
+        <Button size="sm" onClick={onAddGroup}>
+          <Plus aria-hidden="true" /> Add group
         </Button>
       )}
     </>
@@ -122,6 +177,7 @@ export function ActivityCanvas({
         {...frame}
         scope="activity"
         viewKey={view}
+        revealNode={revealNode}
         layoutNamespace={account ? `bank:${account.id}:` : ""}
         header={header}
         summary={summary}
@@ -166,6 +222,9 @@ export function ActivityCanvas({
           <div className="min-h-64 flex-1">
             <ReactFlow<MoneyCanvasNode, PlannerEdge>
               key={`${accountId ?? "all"}:${view}`}
+              onInit={(flow) => {
+                fallbackFlow.current = flow;
+              }}
               nodes={fallback.nodes}
               edges={fallback.edges}
               nodeTypes={nodeTypes}

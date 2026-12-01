@@ -6,9 +6,9 @@ import {
   checkPayment,
   checkDate,
   settingsFor,
-  seriesFor,
+  currentSeriesFor,
   materializeMonth,
-  MAX_MONTH_PAYMENTS,
+  MAX_SERIES,
 } from "./lib/planner";
 
 export const save = mutation({
@@ -48,10 +48,12 @@ export const save = mutation({
       throw new ConvexError("Choose a second payment day between 1 and 31.");
     const settings = await settingsFor(ctx, user._id);
     if (!settings) throw new ConvexError("Open the monthly planner first.");
-    const all = await seriesFor(ctx, user._id);
-    if (all.length >= 1000)
+    if (
+      !args.id &&
+      (await currentSeriesFor(ctx, user._id)).length >= MAX_SERIES
+    )
       throw new ConvexError(
-        "The planner supports up to 1000 recurring schedule versions."
+        "The planner supports up to 1000 recurring schedules."
       );
     let seriesId = crypto.randomUUID();
     let legacyKey: string | null = null;
@@ -71,29 +73,26 @@ export const save = mutation({
         throw new ConvexError(
           "Future changes cannot start before the existing schedule version."
         );
-      const custom = await ctx.db
-        .query("moneyPlannerPayments")
-        .withIndex("by_ownerId_and_status_and_month", (q) =>
-          q
-            .eq("ownerId", user._id)
-            .eq("status", "pending")
-            .gte("month", args.effectiveFrom.slice(0, 7))
-        )
-        .take(MAX_MONTH_PAYMENTS + 1);
-      if (custom.length > MAX_MONTH_PAYMENTS)
-        throw new ConvexError(
-          "Review upcoming payments before changing this schedule."
-        );
       if (
         (old.frequency !== values.frequency ||
           old.startDate !== values.startDate ||
           old.secondDay !== values.secondDay) &&
-        custom.some(
-          (item) =>
-            item.seriesId === old.seriesId &&
-            item.modified &&
-            item.dueDate >= args.effectiveFrom
-        )
+        (await ctx.db
+          .query("moneyPlannerPayments")
+          .withIndex("by_ownerId_and_seriesId_and_month", (q) =>
+            q
+              .eq("ownerId", user._id)
+              .eq("seriesId", old.seriesId)
+              .gte("month", args.effectiveFrom.slice(0, 7))
+          )
+          .filter((q) =>
+            q.and(
+              q.eq(q.field("status"), "pending"),
+              q.eq(q.field("modified"), true),
+              q.gte(q.field("dueDate"), args.effectiveFrom)
+            )
+          )
+          .first())
       )
         throw new ConvexError(
           "This schedule has custom upcoming payments. Resolve or skip those payments before changing its timing."

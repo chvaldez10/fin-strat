@@ -1,8 +1,8 @@
 # How the monthly money planner works
 
 Money Flow opens to Activity, a graph of the selected month's recorded
-transactions. Each bank or credit account has its own view. **All accounts**
-shows combined spending. The scheduled canvas and **Monthly plan** handle
+transactions. It opens to **All accounts** when the URL has no account
+selection. Each bank or credit account has its own view. The scheduled canvas and **Monthly plan** handle
 planning and keep the optional yearly view.
 
 This guide describes the running architecture. The
@@ -23,11 +23,31 @@ bills category. The Expenses canvas groups groceries, subscriptions, and
 other spending. Select a card to see its recorded and scheduled payments, or
 select **Overview** to go back.
 
-Each subscription has its own card under **Subscriptions** on the Expenses
-canvas. Active subscriptions can show **No charge this month**. From the
-Subscriptions page, **View on canvas** opens Expenses for the paying account
-or **All accounts** when a payment account is unassigned. The subscription
-schedule list opens with all statuses visible.
+Use **Add income** on a bank canvas to record an income source for the chosen
+month. **Add group** creates a named account group with a type such as
+Household bills, Expenses, Subscriptions, or Savings. Open a group and use
+**Add item** to create a card that stays on the account across months. For
+example, open Household bills, add **Water bill**, and click the card to log
+each posted payment. An item can exist before any payment has posted.
+
+Custom groups and named items are separate Convex records indexed by owner
+and account. Items point to either a custom group ID or a built-in group key.
+Recorded transactions can reference an item by ID. The transaction still owns
+the amount and posted date, so the canvas and monthly totals use the same
+records. Existing categories, schedules, and transaction rows remain valid.
+
+Each subscription charge in the selected month has its own dated card
+directly on the **Expenses** canvas. A recorded transaction linked to a
+scheduled charge takes over the same card. A schedule without a charge in
+the selected month appears on the **Subscriptions** page. For subscriptions
+with a charge that month, **View on canvas** opens Expenses on the paying
+account or **All accounts** for unassigned charges.
+
+The planner keeps a stable occurrence key for each scheduled charge. A
+recorded transaction still links to the same payment after a schedule edit.
+Regeneration preserves linked, paid, and manually changed payments, and checks
+the final row count before writing. Forecasts account for occurrences moved
+to another month. The yearly view loads one summary per month.
 
 **Total spent** includes recorded household bills and everyday expenses,
 with refunds deducted. Scheduled charges and credit-card payments show their
@@ -59,8 +79,9 @@ the sign used for money out and verify the preview. The import includes up to
 imported row to categorize and log it, match a transaction already recorded
 with the same account side, date and amount, or ignore it. An imported row
 affects spending after it is logged. Both sides of a transfer can match the
-same recorded transaction. Repeat imports with the same row values and
-occurrence counts are skipped.
+same recorded transaction. When available, include a Transaction ID column
+so repeated imports can distinguish separate charges with identical details.
+Rows without IDs use the visible fields and occurrence count for deduplication.
 
 **Reviewed through** is a date you confirm after checking your accounts. A new
 unreviewed import on or before that date clears the confirmation. The app
@@ -194,6 +215,10 @@ Restoring loaded positions affects layout only.
 Both canvases draw connections through `PlannerElementConnection` and
 `ElementConnectionPath`. A static line and end arrow show direction. The
 scheduled canvas also animates small arrowheads along each connection.
+The Activity dot grid follows the viewport on a separate layer. Panning
+translates the repeating pattern, and zooming changes its spacing. The zoom
+control subscribes to the displayed percentage.
+
 The background, drag snapping and connection
 routes share the 24-pixel grid in graph coordinates. Connected cards are drawn
 with their vertical midpoints on the nearest grid row. The handles stay centered

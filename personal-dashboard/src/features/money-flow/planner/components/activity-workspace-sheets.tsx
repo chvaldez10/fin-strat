@@ -1,4 +1,5 @@
 import Link from "next/link";
+import type { ComponentProps } from "react";
 import { Button } from "@/components/ui/button";
 import type { ActivityData } from "../activity-data";
 import {
@@ -8,6 +9,11 @@ import {
 import type { FinancialAccount } from "../types";
 import { AccountEditor } from "./account-editor";
 import { ActivityEntryEditor } from "./activity-entry-editor";
+import { ActivityCanvasEditor } from "./activity-canvas-editor";
+import {
+  builtInCanvasGroupType,
+  canvasGroupTypes,
+} from "../activity-group-types";
 import { ActivityEntryRemoval } from "./activity-entry-removal";
 import { ActivityImportEditor } from "./activity-import-editor";
 import { ActivityImportReview } from "./activity-import-review";
@@ -24,6 +30,27 @@ import {
 } from "./activity-panels";
 
 export function ActivityWorkspaceSheets({
+  drawer,
+  ...props
+}: Readonly<
+  Omit<ComponentProps<typeof ActivityPanels>, "panel"> & {
+    drawer: {
+      panel: ActivityPanel;
+      open: boolean;
+      session: number;
+      returnFocus?: HTMLElement;
+    } | null;
+  }
+>) {
+  if (!drawer) return null;
+  return (
+    <PlannerSheetHost open={drawer.open} returnFocus={drawer.returnFocus}>
+      <ActivityPanels key={drawer.session} {...props} panel={drawer.panel} />
+    </PlannerSheetHost>
+  );
+}
+
+function ActivityPanels({
   panel,
   month,
   data,
@@ -33,10 +60,11 @@ export function ActivityWorkspaceSheets({
   canLog,
   accountDetailsLink,
   onAccountCreated,
+  onCanvasNodeCreated,
   onShow: show,
   onLog: log,
 }: Readonly<{
-  panel: ActivityPanel | null;
+  panel: ActivityPanel;
   month: string;
   data: ActivityData;
   accounts: FinancialAccount[];
@@ -45,10 +73,20 @@ export function ActivityWorkspaceSheets({
   canLog: boolean;
   accountDetailsLink: (accountId: string) => string;
   onAccountCreated?: (id: string) => void;
+  onCanvasNodeCreated: (id: string) => void;
   onShow: (panel: ActivityPanel | null) => void;
   onLog: (draft: ActivityDraft, back?: ActivityListPanel) => void;
 }>) {
-  if (!panel) return null;
+  if (panel.kind === "canvas-group" || panel.kind === "canvas-item")
+    return (
+      <ActivityCanvasEditor
+        panel={panel}
+        accounts={accounts}
+        selectedAccountId={accountId}
+        onClose={() => show(null)}
+        onCreated={onCanvasNodeCreated}
+      />
+    );
   const { scheduled, totals } = workspace;
   const showCategoryActivity = (category: { id: string }) =>
     show({
@@ -71,6 +109,18 @@ export function ActivityWorkspaceSheets({
   const listPanel = panel.kind === "list" ? panel : panel.back;
   const filter = listPanel?.filter;
   const list = listPanel ? activityListRecords(workspace, filter) : undefined;
+  const canvasItem =
+    filter?.canvasItemId &&
+    workspace.canvasItems.get(filter.canvasItemId)?.item;
+  const canvasType =
+    canvasItem &&
+    (builtInCanvasGroupType(canvasItem.groupId) ??
+      workspace.canvasGroups.get(canvasItem.groupId)?.type);
+  const itemCategory =
+    canvasType &&
+    data.categories.find(
+      (row) => row.id === canvasGroupTypes[canvasType].categoryId
+    );
   const detailsAccount = accounts.find((item) => item.id === filter?.accountId);
   const bank =
     accounts.find((item) => item.id === accountId && item.kind !== "credit") ??
@@ -84,7 +134,7 @@ export function ActivityWorkspaceSheets({
       )
     : undefined;
   return (
-    <PlannerSheetHost>
+    <>
       {listPanel && list && (
         <ActivityListSheet
           key={JSON.stringify([month, listPanel.view, filter])}
@@ -98,6 +148,13 @@ export function ActivityWorkspaceSheets({
           scopeAccountId={accountId}
           scheduled={list.scheduled}
           title={list.title}
+          logLabel={
+            canvasItem
+              ? canvasType === "savings"
+                ? "Log contribution"
+                : "Log payment"
+              : undefined
+          }
           initialView={listPanel.view}
           active={panel.kind === "list"}
           filter={listPanel.filter}
@@ -110,7 +167,7 @@ export function ActivityWorkspaceSheets({
               </Button>
             )
           }
-          notice={listPanel.notice}
+          notice={listPanel.notice ?? list.notice}
           canLog={
             canLog &&
             (!cardPayment || !!bank) &&
@@ -125,7 +182,16 @@ export function ActivityWorkspaceSheets({
               back: listPanel,
             })
           }
-          onRecord={(planned) => log({ planned }, listPanel)}
+          onRecord={(planned) =>
+            log(
+              {
+                planned,
+                canvasItem: canvasItem || undefined,
+                category: itemCategory || undefined,
+              },
+              listPanel
+            )
+          }
           onEditScheduled={(payment) =>
             show({
               kind: "scheduled-payment",
@@ -142,7 +208,11 @@ export function ActivityWorkspaceSheets({
           }
           onReview={(row) => show({ kind: "review", row, back: listPanel })}
           onImport={() => show({ kind: "import", back: listPanel })}
-          onLog={() =>
+          onLog={() => {
+            if (canvasItem && itemCategory) {
+              log({ canvasItem, category: itemCategory }, listPanel);
+              return;
+            }
             log(
               {
                 accountId: cardPayment
@@ -169,10 +239,12 @@ export function ActivityWorkspaceSheets({
                 category: data.categories.find(
                   (category) => category.id === listPanel.filter?.categoryId
                 ),
+                description:
+                  filter?.incomeSource !== undefined ? list.title : undefined,
               },
               listPanel
-            )
-          }
+            );
+          }}
         />
       )}
       {panel.kind === "entry" && (
@@ -183,7 +255,13 @@ export function ActivityWorkspaceSheets({
           categories={data.categories}
           scheduled={scheduled}
           onClose={() => show(panel.back ?? null)}
-          onSaved={() => show(panel.back ?? null)}
+          onSaved={() =>
+            show(
+              panel.draft.planned && panel.back?.filter?.subscriptionId
+                ? { ...panel.back, view: "recorded" }
+                : (panel.back ?? null)
+            )
+          }
         />
       )}
       {panel.kind === "delete-entry" && (
@@ -252,6 +330,6 @@ export function ActivityWorkspaceSheets({
           onClose={() => show(panel.back)}
         />
       )}
-    </PlannerSheetHost>
+    </>
   );
 }

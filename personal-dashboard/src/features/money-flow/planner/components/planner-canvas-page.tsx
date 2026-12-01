@@ -135,7 +135,6 @@ function CanvasSession({
               data={activity.data}
               accounts={data.accounts}
               plans={data.entries}
-              schedules={data.scheduleVersions}
               account={activity.account}
               openExpenses={activity.openExpenses}
               accountControl={accountControl}

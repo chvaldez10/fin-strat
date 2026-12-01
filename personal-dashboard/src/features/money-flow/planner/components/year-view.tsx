@@ -1,15 +1,34 @@
 "use client";
-import { useQuery } from "convex/react";
+import { useMemo } from "react";
+import { useQueries } from "convex/react";
+import type { FunctionReturnType } from "convex/server";
 import { api } from "@convex/_generated/api";
 import { formatMoney } from "../../calculations";
 import { formatYearMonth } from "../../months";
 
 export function YearView({ year }: Readonly<{ year: number }>) {
-  const rows = useQuery(api.plannerYear.get, { year });
-  if (!rows)
-    return (
-      <p className="p-5 text-sm text-muted-foreground">Loading year view…</p>
-    );
+  const queries = useMemo(
+    () =>
+      Object.fromEntries(
+        Array.from({ length: 12 }, (_, index) => {
+          const month = `${year}-${String(index + 1).padStart(2, "0")}`;
+          return [month, { query: api.plannerYear.getMonth, args: { month } }];
+        })
+      ),
+    [year]
+  );
+  type YearMonthSummary = FunctionReturnType<typeof api.plannerYear.getMonth>;
+  const results = useQueries(queries);
+  const months = Object.keys(queries);
+  const needsLegacy = months.every((month) => results[month] instanceof Error);
+  const legacyRequest = useMemo(() => {
+    const request: Parameters<typeof useQueries>[0] = {};
+    if (needsLegacy)
+      request.year = { query: api.plannerYear.get, args: { year } };
+    return request;
+  }, [needsLegacy, year]);
+  const legacy = useQueries(legacyRequest).year as
+    YearMonthSummary[] | Error | undefined;
   return (
     <section className="overflow-hidden rounded-2xl border border-border">
       <div className="p-5">
@@ -44,21 +63,39 @@ export function YearView({ year }: Readonly<{ year: number }>) {
             </tr>
           </thead>
           <tbody className="divide-y divide-border">
-            {rows.map((row) => (
-              <tr key={row.month}>
-                <th scope="row" className="px-5 py-3 text-left font-medium">
-                  {formatYearMonth(row.month as `${number}-${number}`)}
-                </th>
-                {[row.salary, row.expenses, row.savings, row.remaining].map(
-                  (value, i) => (
-                    <td key={i} className="px-5 py-3 tabular-nums">
-                      {formatMoney(value)}
-                      {i === 3 && row.unknown > 0 ? " *" : ""}
+            {months.map((month, index) => {
+              const row = needsLegacy
+                ? Array.isArray(legacy)
+                  ? legacy[index]
+                  : legacy
+                : (results[month] as YearMonthSummary | Error | undefined);
+              return (
+                <tr key={month}>
+                  <th scope="row" className="px-5 py-3 text-left font-medium">
+                    {formatYearMonth(month as `${number}-${number}`)}
+                  </th>
+                  {!row || row instanceof Error ? (
+                    <td
+                      colSpan={4}
+                      className="px-5 py-3 text-xs text-muted-foreground"
+                    >
+                      {row instanceof Error
+                        ? "Monthly summary unavailable"
+                        : "Loading…"}
                     </td>
-                  )
-                )}
-              </tr>
-            ))}
+                  ) : (
+                    [row.salary, row.expenses, row.savings, row.remaining].map(
+                      (value, i) => (
+                        <td key={i} className="px-5 py-3 tabular-nums">
+                          {formatMoney(value)}
+                          {i === 3 && row.unknown > 0 ? " *" : ""}
+                        </td>
+                      )
+                    )
+                  )}
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>

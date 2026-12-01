@@ -3,13 +3,14 @@ import { query, mutation } from "./_generated/server";
 import { requireUser } from "./permissions";
 import {
   accountsFor,
-  seriesFor,
+  currentSeriesFor,
+  historicalSeriesFor,
   settingsFor,
   monthFor,
   materializeMonth,
   checkMonth,
-  bounded,
-  MAX_MONTH_PAYMENTS,
+  paymentsForMonth,
+  movedOccurrencesForMonth,
   addMonths,
 } from "./lib/planner";
 import { importLegacyPlan } from "./lib/plannerMigration";
@@ -39,39 +40,39 @@ export const getMonth = query({
   handler: async (ctx, { month }) => {
     const user = await requireUser(ctx);
     checkMonth(month);
-    const settings = await settingsFor(ctx, user._id);
-    const accounts = await accountsFor(ctx, user._id);
-    const schedules = await seriesFor(ctx, user._id);
-    const review = await monthFor(ctx, user._id, month);
-    const previous = await monthFor(
-      ctx,
-      user._id,
-      addMonths(month as `${number}-${number}`, -1)
-    );
-    const entries = await bounded(
-      ctx.db
-        .query("moneyPlannerPayments")
-        .withIndex("by_ownerId_and_month", (q) =>
-          q.eq("ownerId", user._id).eq("month", month)
-        )
-        .take(MAX_MONTH_PAYMENTS + 1),
-      MAX_MONTH_PAYMENTS,
-      "monthly payments"
-    );
     const nextMonth = addMonths(month as `${number}-${number}`, 1);
-    const nextRows = await bounded(
-      ctx.db
-        .query("moneyPlannerPayments")
-        .withIndex("by_ownerId_and_month", (q) =>
-          q.eq("ownerId", user._id).eq("month", nextMonth)
-        )
-        .take(MAX_MONTH_PAYMENTS + 1),
-      MAX_MONTH_PAYMENTS,
-      "upcoming payments"
-    );
+    const ownerId = user._id;
+    const [
+      settings,
+      accounts,
+      schedules,
+      history,
+      review,
+      previous,
+      entries,
+      nextRows,
+      moved,
+    ] = await Promise.all([
+      settingsFor(ctx, ownerId),
+      accountsFor(ctx, ownerId),
+      currentSeriesFor(ctx, ownerId),
+      historicalSeriesFor(
+        ctx,
+        ownerId,
+        month,
+        addMonths(month as `${number}-${number}`, 13)
+      ),
+      monthFor(ctx, ownerId, month),
+      monthFor(ctx, ownerId, addMonths(month as `${number}-${number}`, -1)),
+      paymentsForMonth(ctx, ownerId, month),
+      paymentsForMonth(ctx, ownerId, nextMonth),
+      movedOccurrencesForMonth(ctx, ownerId, nextMonth),
+    ]);
+    const versions = [...history, ...schedules];
     const upcoming = new Map(
-      schedules
+      versions
         .flatMap((schedule) => schedulePayments(schedule, nextMonth))
+        .filter((item) => !moved.has(item.occurrenceKey))
         .map((item) => [item.occurrenceKey, item])
     );
     for (const row of nextRows) {
@@ -109,8 +110,8 @@ export const getMonth = query({
           review.generatedRevision === settings.scheduleRevision),
       scheduleRevision: settings?.scheduleRevision ?? 0,
       accounts,
-      schedules: schedules.filter((item) => item.effectiveTo === null),
-      scheduleVersions: schedules,
+      schedules,
+      scheduleVersions: versions,
       entries: entries.filter((item) => item.status !== "skipped"),
       review,
       carryInCents: review?.carryInCents ?? previous?.carryOutCents ?? null,

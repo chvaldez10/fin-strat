@@ -6,6 +6,11 @@ export type ActivityData = FunctionReturnType<
 >;
 export type ActivityEntry = ActivityData["entries"][number];
 export type ImportedActivity = ActivityData["pending"][number];
+export type ActivityCanvasData = FunctionReturnType<
+  typeof api.plannerActivity.getCanvas
+>;
+export type SavedCanvasGroup = ActivityCanvasData["groups"][number];
+export type SavedCanvasItem = ActivityCanvasData["items"][number];
 
 export type ActivityFilter = {
   type?:
@@ -19,6 +24,9 @@ export type ActivityFilter = {
   categoryId?: string | null;
   billId?: string;
   subscriptionId?: string;
+  canvasGroupId?: SavedCanvasItem["groupId"];
+  canvasItemId?: SavedCanvasItem["id"];
+  incomeSource?: string;
   accountId?: string;
   direction?: "in" | "out";
 };

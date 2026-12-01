@@ -89,10 +89,12 @@ export function PlannerCanvasFrame({
   elementActions,
   inspect,
   interactionHint,
+  revealNode,
 }: CanvasFrameState &
   Readonly<{
     scope?: "activity";
     interactionHint?: string;
+    revealNode?: string;
     viewKey?: string;
     layoutNamespace?: string;
     /** Return true when activating a node navigates instead of opening its inspector. */
@@ -199,6 +201,7 @@ export function PlannerCanvasFrame({
     [project, localPositions]
   );
   const appliedProjection = useRef(projection);
+  const revealedNode = useRef<string>(null);
   const menuNode = menu && projection.nodes.find((node) => node.id === menu.id);
   const actions = menuNode
     ? elementActions?.(
@@ -274,6 +277,14 @@ export function PlannerCanvasFrame({
         );
       });
     }
+    if (
+      revealNode &&
+      revealedNode.current !== revealNode &&
+      projection.nodes.some((node) => node.id === revealNode)
+    ) {
+      revealedNode.current = revealNode;
+      void flow.fitView({ padding: 0.2 });
+    }
   }, [
     projection,
     cameraKey,
@@ -283,6 +294,7 @@ export function PlannerCanvasFrame({
     focusPlacement,
     closeMenu,
     loadedLayout,
+    revealNode,
   ]);
   return (
     <TooltipProvider>

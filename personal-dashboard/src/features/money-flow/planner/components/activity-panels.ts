@@ -3,6 +3,7 @@ import type {
   ActivityEntry,
   ActivityFilter,
   ImportedActivity,
+  SavedCanvasItem,
 } from "../activity-data";
 import type { Payment } from "../types";
 
@@ -16,7 +17,18 @@ export type ActivityDraft = {
   entry?: ActivityEntry;
   planned?: Payment;
   imported?: ImportedActivity;
+  canvasItem?: SavedCanvasItem;
+  description?: string;
 };
+
+export type CanvasSetupPanel =
+  | { kind: "canvas-group" }
+  | {
+      kind: "canvas-item";
+      groupId: SavedCanvasItem["groupId"];
+      groupName: string;
+      accountId?: string;
+    };
 
 export type ActivityListPanel = {
   kind: "list";
@@ -26,6 +38,7 @@ export type ActivityListPanel = {
 };
 export type ActivityPanel =
   | ActivityListPanel
+  | CanvasSetupPanel
   | { kind: "entry"; draft: ActivityDraft; back?: ActivityListPanel }
   | { kind: "delete-entry"; entry: ActivityEntry; back?: ActivityListPanel }
   | { kind: "delete-scheduled"; payment: Payment; back?: ActivityListPanel }

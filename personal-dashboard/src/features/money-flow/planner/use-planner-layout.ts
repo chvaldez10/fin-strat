@@ -101,20 +101,19 @@ export function usePlannerLayout({
   const readLayout = useCallback((): PlannerLayoutValues | null => {
     const flow = instance.current;
     if (!flow || !canWrite()) return null;
-    knownPositions.current = {
-      ...knownPositions.current,
-      ...Object.fromEntries(
-        flow.getNodes().flatMap((node) => {
-          const id = layoutNamespace + node.id;
-          // Monthly income cards use automatic positions until moved.
-          return scope === "activity" &&
-            node.data.kind === "income" &&
-            !knownPositions.current[id]
-            ? []
-            : [[id, node.position]];
-        })
-      ),
-    };
+    const known = knownPositions.current;
+    let changed: CanvasPositions | undefined;
+    for (const node of flow.getNodes()) {
+      const id = layoutNamespace + node.id;
+      const previous = known[id];
+      // Activity stores positions for cards the user moved or placed.
+      if (!previous && scope === "activity") continue;
+      if (previous?.x === node.position.x && previous.y === node.position.y)
+        continue;
+      changed ??= { ...known };
+      changed[id] = node.position;
+    }
+    if (changed) knownPositions.current = changed;
     const currentViewport = flow.getViewport();
     const viewport = viewportToSave?.(currentViewport) ?? currentViewport;
     return {

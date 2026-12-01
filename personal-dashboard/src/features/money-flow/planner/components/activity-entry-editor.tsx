@@ -81,7 +81,8 @@ export function ActivityEntryEditor({
   onClose: () => void;
   onSaved: () => void;
 }>) {
-  const { entry, imported, planned } = draft;
+  const { entry, imported, planned, canvasItem } = draft;
+  const groupItemId = canvasItem?.id ?? entry?.groupItemId;
   const today = localToday();
   const [year, monthNumber] = month.split("-").map(Number);
   const monthEnd = `${month}-${daysInCalendarMonth(year, monthNumber - 1)}`;
@@ -100,7 +101,12 @@ export function ActivityEntryEditor({
     entry?.date ?? imported?.date ?? (today.startsWith(month) ? today : "")
   );
   const [description, setDescription] = useState(
-    entry?.description ?? imported?.description ?? planned?.name ?? ""
+    entry?.description ??
+      imported?.description ??
+      planned?.name ??
+      canvasItem?.name ??
+      draft.description ??
+      ""
   );
   const [amount, setAmount] = useState(
     amountText(
@@ -114,6 +120,7 @@ export function ActivityEntryEditor({
     entry?.accountId ??
       planned?.accountId ??
       imported?.accountId ??
+      canvasItem?.accountId ??
       draft.accountId ??
       sourceAccounts(accounts, kind)[0]?.id ??
       ""
@@ -121,12 +128,13 @@ export function ActivityEntryEditor({
   const [destinationId, setDestination] = useState(
     entry?.destinationId ?? planned?.counterpartyId ?? draft.destinationId ?? ""
   );
+  const initialCategory =
+    draft.category?.id ??
+    (planned?.kind === "expense"
+      ? suggestedExpenseCategory(planned.name, planned.isSubscription)
+      : null);
   const [categoryId, setCategory] = useState(
-    entry?.categoryId ??
-      draft.category?.id ??
-      (planned?.kind === "expense"
-        ? (suggestedExpenseCategory(planned.name, planned.isSubscription) ?? "")
-        : "")
+    entry?.categoryId ?? initialCategory ?? ""
   );
   const [eTransfer, setETransfer] = useState(
     entry?.eTransfer ??
@@ -146,7 +154,10 @@ export function ActivityEntryEditor({
   const linkedPlan = scheduled.find((payment) => payment._id === planId);
   const originalLink = !!entry?.planId && entry.planId === planId;
   const sourceLocked = Boolean(
-    originalLink || linkedPlan?.accountId || (imported && !incomingMove)
+    groupItemId ||
+    originalLink ||
+    linkedPlan?.accountId ||
+    (imported && !incomingMove)
   );
   const destinationLocked = Boolean(
     originalLink || linkedPlan?.counterpartyId || incomingMove
@@ -231,6 +242,8 @@ export function ActivityEntryEditor({
   let title = entry ? "Edit transaction" : "Log activity";
   const householdBill =
     kind === "expense" && categoryId === HOUSEHOLD_CATEGORY.id;
+  const loggingHouseholdBill =
+    !entry && !imported && initialCategory === HOUSEHOLD_CATEGORY.id;
   if (householdBill) title = entry ? "Edit bill" : "Log bill";
   if (kind === "income") title = entry ? "Edit income" : "Log income";
   return (
@@ -272,6 +285,7 @@ export function ActivityEntryEditor({
                   ? destinationId || null
                   : null,
                 categoryId: categoryKind(kind) ? categoryId || null : null,
+                ...(groupItemId ? { groupItemId } : {}),
               },
             });
           }, onSaved);
@@ -292,13 +306,13 @@ export function ActivityEntryEditor({
               {importAccount?.name} on {imported.date}
             </p>
           )}
-          {!(householdBill && !entry && !imported) &&
+          {!loggingHouseholdBill &&
             (presentation !== "canvas" || kind !== "income") && (
               <ActivitySelect
                 label="Type"
                 value={kind}
                 options={choices}
-                disabled={!!planId}
+                disabled={!!planId || !!groupItemId}
                 onChange={(value) => changeKind(value as ActivityKind)}
               />
             )}
@@ -387,6 +401,7 @@ export function ActivityEntryEditor({
               value={categoryId}
               onChange={setCategory}
               options={categoriesForKind}
+              disabled={!!groupItemId}
             />
           )}
           {planOptions.length > 1 && (

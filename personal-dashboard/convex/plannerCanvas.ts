@@ -64,7 +64,7 @@ export const saveLayout = mutation({
       Math.abs(values.viewport.x) > 100000 ||
       Math.abs(values.viewport.y) > 100000 ||
       !Number.isFinite(values.viewport.zoom) ||
-      values.viewport.zoom < 0.3 ||
+      values.viewport.zoom < (args.scope === "activity" ? 0.2 : 0.3) ||
       values.viewport.zoom > 2
     )
       throw new ConvexError("Canvas position is outside the supported range.");
