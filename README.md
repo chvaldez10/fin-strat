@@ -35,6 +35,17 @@ pnpm dev --hostname 127.0.0.1
 Configure the backend environment and obtain an invitation using the
 [app setup guide](./personal-dashboard/README.md). Open [localhost:3000](http://localhost:3000), sign in, then go to `/dashboard` for the overview or `/dashboard/watchlist/money-flow` for the interactive canvas.
 
+## Local checks
+
+Enable the repo's local pre-commit hook from the repository root:
+
+```sh
+git config --local core.hooksPath .githooks
+git hook run pre-commit
+```
+
+The hook runs lint on every branch and typechecks `main`. Run broader checks from the [app folder](./personal-dashboard/README.md#checks) as needed.
+
 ## Project map
 
 ```text

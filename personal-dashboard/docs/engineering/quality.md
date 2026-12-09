@@ -31,4 +31,4 @@ Available commands from the app directory are `pnpm lint`, `pnpm typecheck`, `pn
 
 ## Ready to share
 
-A shared component needs a clear contract, a realistic usage example, documented dependencies, and evidence for the relevant criteria above. Dashboard features also need appropriate data validation, failure handling, and persistence behavior for their intended use. Report what was verified and any remaining limitation. Current mock authentication, sample data, and browser-only persistence must not be presented as production security or backend functionality.
+A shared component needs a clear contract, a realistic usage example, documented dependencies, and evidence for the relevant criteria above. Dashboard features also need appropriate data validation, failure handling, and persistence behavior for their intended use. Report what was verified and any remaining limitation. State which checks used fixtures or browser-only data and which exercised the dashboard backend.

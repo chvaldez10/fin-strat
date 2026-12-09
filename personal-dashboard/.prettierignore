@@ -3,5 +3,8 @@ node_modules
 .test-output
 .local
 convex/_generated
+# Convex CLI manages the formatting of its installed skills.
+/.agents/skills/convex*/
+/.claude/skills/convex*/
 pnpm-lock.yaml
 *.plan.md

@@ -4,7 +4,8 @@ This project is a personal dashboard. Build its features with composability, reu
 
 ## Start here
 
-- For shared UI, layout, styling, or component API work, use [composable-development](./.agents/skills/composable-development/SKILL.md).
+- Follow the [repository workflow](../AGENTS.md) for preservation, Git safety, and review.
+- For frontend features, shared UI, layout, visual fixes, or component API work, use [composable-development](./.agents/skills/composable-development/SKILL.md).
 - Read [architecture](./docs/engineering/architecture.md) when deciding component ownership or dependencies.
 - Use [quality criteria](./docs/engineering/quality.md) to define and verify readiness. Existing components are not automatically production ready.
 

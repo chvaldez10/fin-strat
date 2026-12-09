@@ -1,16 +1,27 @@
 ---
 name: composable-development
-description: Build, refactor, or review shared UI primitives, patterns, layouts, and component APIs in the personal dashboard with composability and production quality in mind.
+description: Build, refactor, or review dashboard frontend features, layouts, forms, visual fixes, and shared components with composability and production quality in mind.
 ---
 
 # Composable Development
 
-Support the personal dashboard's actual features while making useful shared pieces composable and reusable. Do not reinterpret the project as a UI kit or abstract domain behavior without a concrete need.
+Follow the [app guidance](../../../AGENTS.md) and the [repository workflow](../../../../AGENTS.md). Support the dashboard's actual features and extract reusable pieces for concrete consumers. Use [architecture](../../../docs/engineering/architecture.md) for ownership decisions.
 
-1. Inspect the affected component and its actual consumers. Reuse established primitives and composition conventions. Read [architecture](../../../docs/engineering/architecture.md) when choosing ownership or changing dependencies.
-2. Define the smallest useful public API: content slots, native props, refs, variants, state ownership, and callbacks as applicable. Keep routes, auth, storage, fetching, and domain models in consumers.
-3. Implement the requested behavior with semantic tokens and accessible interaction. Keep framework and client requirements explicit. Preserve existing consumers or update them with a documented migration.
-4. Verify the changed contract in the affected dashboard usage or another concrete consumer. Add an example when it helps document reuse. Choose validation from [quality criteria](../../../docs/engineering/quality.md), including relevant states, keyboard behavior, and intended consumer assumptions.
-5. Report the resulting API/behavior, verification, and remaining limitations briefly. Do not infer package publishing, directory renames, or a repo-wide refactor from a component task.
+## Establish the design and behavior
 
-Read only the references and framework docs needed for the current change. Prefer focused behavioral or public-type checks over tests that mirror implementation details.
+- Identify the route, the user's primary task, and the visible result. For existing UI, trace the full interaction and note what must survive, such as keyboard focus, selected accounts, unsaved changes, or conflict and retry behavior.
+- Inspect the target component, its parent, and a comparable dashboard interaction. Review variants, semantic tokens, breakpoints, and affected callers. Capture the rendered baseline when practical before a visual fix or substantial refactor.
+
+## Build the complete interaction
+
+- Start with a clear reading order, a reachable primary action, and feedback near the controls. Lay out the flow for narrow screens, then use wider layouts where they help. Check long names, money values, and action labels on the actual surface.
+- Reuse existing primitives and patterns. Keep shared pieces independent of routes, authentication, fetching, storage, and finance behavior. Preserve native props, relevant refs, styling hooks, and established controlled or uncontrolled behavior. Change shared defaults only for behavior that applies to their consumers.
+- Wire each control through a typed handler to the visible outcome. Use labeled inputs, visible focus, and explicit `type="submit"` for form actions. Keep selection and draft state with their owners. Preserve entered values after a failed save and keep loading, empty, pending, error, and conflict states usable.
+- Preserve keyboard and touch access to equivalent controls. Use semantic tokens for light and dark themes. Keep the table or other existing route to the task usable when changing canvas interactions.
+
+## Verify the changed flow
+
+- Run `pnpm dev --hostname 127.0.0.1` from the app folder for local frontend checks against the configured dashboard backend. Keep routine checks read-only. Use code and the relevant existing tests when browser verification would require writes or an unavailable session. [App checks](../../../README.md#checks)
+- For meaningful layout or shared-control changes, check desktop and a short phone, such as 1280 × 800 and 360 × 640. Compare the same route and state before and after for existing UI. Check overflow, contrast, reading order, focus, and action reachability with realistic content. Exercise the whole affected flow with the keyboard.
+- Match the failure check to the change. For forms and data flows, check pending, rejection, retry, and retained edits. For image fixes, check a good load and an intentionally failed initial request. For motion, check ordinary and reduced motion. For rendering or hydration issues, verify the relevant build as well as the browser behavior.
+- Follow [quality criteria](../../../docs/engineering/quality.md) for local checks. Inspect affected existing tests and assert user-visible outcomes. Report the route, viewport, interaction, and result. State which outcomes remain unverified if browser access or authentication is unavailable.

@@ -1,0 +1,16 @@
+#!/bin/sh
+# Add typechecking on main.
+set -e
+
+cd "$(git rev-parse --show-toplevel)/personal-dashboard"
+
+branch=$(git rev-parse --abbrev-ref HEAD)
+
+if [ "$branch" = "main" ]; then
+  echo "pre-commit: on main, running lint and typecheck"
+  pnpm lint
+  pnpm typecheck
+else
+  echo "pre-commit: on $branch, running lint"
+  pnpm lint
+fi
