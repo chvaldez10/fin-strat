@@ -16,11 +16,10 @@ import type {
   MoneyCanvasNode,
   PlannerEdge,
 } from "../canvas-types";
-import type { MoneyFlowPlan } from "../persistence/convex-types";
+import type { WorkspaceTarget } from "../persistence/convex-types";
 import type { WorkspaceWriteAccess } from "../persistence/workspace-write-access";
 import { withWorkspaceAccess } from "../persistence/workspace-write-access";
 import { SaveQueue } from "../persistence/save-queue";
-import type { FinancialAccount } from "./types";
 
 export type PlannerLayout = NonNullable<
   FunctionReturnType<typeof api.plannerCanvas.get>
@@ -37,18 +36,16 @@ const CAMERA_SAVE_DELAY_MS = 1000;
 
 /** Camera gestures stay local until idle; element moves still save immediately. */
 export function usePlannerLayout({
-  account,
+  target,
   scope,
-  root,
   layout,
   access,
   instance,
   viewportToSave,
   layoutNamespace = "",
 }: Readonly<{
-  account: FinancialAccount;
+  target: WorkspaceTarget;
   scope?: "activity";
-  root: MoneyFlowPlan;
   layout: PlannerLayout;
   access: WorkspaceWriteAccess;
   instance: RefObject<ReactFlowInstance<MoneyCanvasNode, PlannerEdge> | null>;
@@ -73,8 +70,7 @@ export function usePlannerLayout({
         (values, revision) =>
           withWorkspaceAccess(access, () =>
             save({
-              documentId: root._id,
-              accountId: account.legacyAccountId!,
+              ...target,
               scope,
               sessionId: access.sessionId,
               expectedRevision: revision,

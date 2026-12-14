@@ -77,7 +77,7 @@ export const createAccount = mutation({
   },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
-    if (!args.fromMonthlyPlanner) await assertLegacyNotMigrated(ctx, user._id);
+    await assertLegacyNotMigrated(ctx, user._id);
     const name = boundedText(args.name, "Account name"),
       institution = boundedText(args.institution, "Institution");
     if (!Number.isSafeInteger(args.openingBalanceCents))
@@ -165,7 +165,12 @@ export const saveWorkspace = mutation({
   },
   handler: async (ctx, args) => {
     const document = await ownedDocument(ctx, args.documentId);
-    await assertWorkspaceLease(ctx, document, args.accountId, args.sessionId);
+    await assertWorkspaceLease(
+      ctx,
+      document.ownerId,
+      args.accountId,
+      args.sessionId
+    );
     await assertLegacyNotMigrated(ctx, document.ownerId);
     const current = await accountRecord(ctx, document, args.accountId);
     if (current.revision !== args.expectedRevision)
@@ -318,7 +323,12 @@ export const saveView = mutation({
   },
   handler: async (ctx, args) => {
     const document = await ownedDocument(ctx, args.documentId);
-    await assertWorkspaceLease(ctx, document, args.accountId, args.sessionId);
+    await assertWorkspaceLease(
+      ctx,
+      document.ownerId,
+      args.accountId,
+      args.sessionId
+    );
     validateScenario(document.scenario);
     validateView(args.view, document.scenario);
     await accountRecord(ctx, document, args.view.selectedAccountId);

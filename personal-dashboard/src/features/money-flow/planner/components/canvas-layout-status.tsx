@@ -3,6 +3,7 @@
 import { memo, useCallback, useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/button";
 import { MonthPicker } from "@/components/ui/month-picker";
+import { cn } from "@/lib/utils";
 import type { SaveQueue } from "../../persistence/save-queue";
 import type { PlannerLayoutValues } from "../use-planner-layout";
 
@@ -11,10 +12,12 @@ export const CanvasMonthPicker = memo(function CanvasMonthPicker({
   queue,
   month,
   onMonthChange,
+  className,
 }: Readonly<{
   queue: SaveQueue<PlannerLayoutValues>;
   month: string;
   onMonthChange: (month: string) => void;
+  className?: string;
 }>) {
   const getBlocked = useCallback(() => {
     const { status } = queue.getSnapshot();
@@ -24,7 +27,10 @@ export const CanvasMonthPicker = memo(function CanvasMonthPicker({
   return (
     <MonthPicker
       aria-label="Canvas month"
-      className="min-w-0 flex-1 sm:w-auto sm:min-w-44 sm:flex-none"
+      className={cn(
+        "min-w-0 flex-1 sm:w-auto sm:min-w-44 sm:flex-none",
+        className
+      )}
       value={month}
       disabled={blocked}
       onValueChange={onMonthChange}
@@ -36,9 +42,11 @@ export const CanvasMonthPicker = memo(function CanvasMonthPicker({
 export function CanvasLayoutStatus({
   queue,
   onRetry,
+  showIdle = true,
 }: Readonly<{
   queue: SaveQueue<PlannerLayoutValues>;
   onRetry: () => Promise<boolean>;
+  showIdle?: boolean;
 }>) {
   const { status } = useSyncExternalStore(
     queue.subscribe,
@@ -62,6 +70,7 @@ export function CanvasLayoutStatus({
         Layout changed elsewhere. Refresh to load its saved positions.
       </p>
     );
+  if (!showIdle) return null;
   return (
     <span className="hidden text-xs text-muted-foreground sm:inline">
       Auto-save on

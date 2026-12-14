@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { formatMoney } from "../../calculations";
 import { matchesStatement } from "../activity";
 import type { ActivityData, ImportedActivity } from "../activity-data";
+import type { Payment } from "../types";
 import { FormError, PlannerSheet, usePlannerAction } from "./planner-form";
 import { useCanvasWriteContext } from "./planner-write-context";
 
@@ -14,6 +15,7 @@ export function ActivityImportReview({
   row,
   data,
   accountName,
+  scheduled,
   onClose,
   onLog,
   onDone,
@@ -21,8 +23,9 @@ export function ActivityImportReview({
   row: ImportedActivity;
   data: ActivityData;
   accountName: string;
+  scheduled: readonly Payment[];
   onClose: () => void;
-  onLog: () => void;
+  onLog: (planned?: Payment) => void;
   onDone: () => void;
 }>) {
   const [confirmIgnore, setConfirmIgnore] = useState(false);
@@ -37,6 +40,26 @@ export function ActivityImportReview({
           match.entryId === entry._id && match.accountId === row.accountId
       )
   );
+  const possiblePlans = scheduled.filter(
+    (plan) =>
+      plan.accountId !== null &&
+      plan.amountCents !== null &&
+      !plan.estimated &&
+      matchesStatement(
+        {
+          kind: plan.kind,
+          accountId: plan.accountId,
+          destinationId: plan.counterpartyId,
+          date: plan.dueDate,
+          amountCents: plan.amountCents,
+        },
+        row
+      )
+  );
+  const suggested =
+    candidates.length === 0 && possiblePlans.length === 1
+      ? possiblePlans[0]
+      : undefined;
   return (
     <PlannerSheet
       title="Review transaction"
@@ -81,9 +104,21 @@ export function ActivityImportReview({
             ))}
           </div>
         )}
+        {suggested && (
+          <div className="space-y-2">
+            <p className="text-sm font-medium">Matches a scheduled payment</p>
+            <Button disabled={action.busy} onClick={() => onLog(suggested)}>
+              Log {suggested.name}
+            </Button>
+          </div>
+        )}
         <FormError message={action.error} />
         <div className="flex flex-wrap gap-2">
-          <Button disabled={action.busy} onClick={onLog}>
+          <Button
+            variant={suggested ? "outline" : "default"}
+            disabled={action.busy}
+            onClick={() => onLog()}
+          >
             Categorize and log
           </Button>
           {confirmIgnore ? (

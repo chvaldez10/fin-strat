@@ -16,6 +16,7 @@ import {
   ACTIVITY_LABELS,
   categoryKind,
   HOUSEHOLD_CATEGORY,
+  uncategorizedExpenses,
   type ActivityKind,
 } from "../activity";
 import type {
@@ -124,6 +125,7 @@ export function ActivityListSheet({
   header,
   notice,
   canLog,
+  onlyView = false,
   onClose,
   onEdit,
   onDelete,
@@ -147,6 +149,7 @@ export function ActivityListSheet({
   header?: ReactNode;
   notice?: string;
   canLog: boolean;
+  onlyView?: boolean;
   onClose: () => void;
   onEdit: (entry: ActivityEntry) => void;
   onDelete: (entry: ActivityEntry) => void;
@@ -236,6 +239,7 @@ export function ActivityListSheet({
         .sort((a, b) => a.dueDate.localeCompare(b.dueDate)),
     [scheduled, filter?.type, account, direction]
   );
+  const uncategorized = uncategorizedExpenses(entries, data.categories);
   const category = data.categories.find((row) => row.id === filter?.categoryId);
   const labels = {
     income: "Income received",
@@ -267,7 +271,7 @@ export function ActivityListSheet({
           (filter?.type ? labels[filter.type] : "Monthly activity")));
   const rowCount = {
     recorded: entries.length,
-    review: pending.length,
+    review: pending.length + uncategorized.length,
     scheduled: plans.length,
   }[view];
   const rowClass =
@@ -309,44 +313,47 @@ export function ActivityListSheet({
       toolbar={
         <div className="shrink-0 space-y-3 border-b border-border px-5 py-3">
           {header}
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <fieldset className="min-w-0">
-              <legend className="sr-only">Transaction views</legend>
-              <div className="flex flex-wrap gap-1">
-                {visibleTabs.map((tab) => (
-                  <Button
-                    key={tab.id}
-                    size="sm"
-                    variant={view === tab.id ? "secondary" : "ghost"}
-                    aria-pressed={view === tab.id}
-                    onClick={() => {
-                      if (view === tab.id) return;
-                      setView(tab.id);
-                      resetList();
-                    }}
-                  >
-                    {tab.title}
-                    {tab.id === "review" && data.pending.length
-                      ? ` (${data.pending.length})`
-                      : ""}
-                    {tab.id === "scheduled" && plans.length
-                      ? ` (${plans.length})`
-                      : ""}
-                  </Button>
-                ))}
-              </div>
-            </fieldset>
-            {action && (
-              <Button
-                size="sm"
-                onClick={() => openDetail(action.open)}
-                disabled={!canLog}
-              >
-                {action.label}
-              </Button>
-            )}
-          </div>
-          {!filter?.accountId && !scopeAccountId && (
+          {!onlyView && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <fieldset className="min-w-0">
+                <legend className="sr-only">Transaction views</legend>
+                <div className="flex flex-wrap gap-1">
+                  {visibleTabs.map((tab) => (
+                    <Button
+                      key={tab.id}
+                      size="sm"
+                      variant={view === tab.id ? "secondary" : "ghost"}
+                      aria-pressed={view === tab.id}
+                      onClick={() => {
+                        if (view === tab.id) return;
+                        setView(tab.id);
+                        resetList();
+                      }}
+                    >
+                      {tab.title}
+                      {tab.id === "review" &&
+                      pending.length + uncategorized.length > 0
+                        ? " (" + (pending.length + uncategorized.length) + ")"
+                        : ""}
+                      {tab.id === "scheduled" && plans.length
+                        ? ` (${plans.length})`
+                        : ""}
+                    </Button>
+                  ))}
+                </div>
+              </fieldset>
+              {action && (
+                <Button
+                  size="sm"
+                  onClick={() => openDetail(action.open)}
+                  disabled={!canLog}
+                >
+                  {action.label}
+                </Button>
+              )}
+            </div>
+          )}
+          {!onlyView && !filter?.accountId && !scopeAccountId && (
             <ActivitySelect
               label="Account"
               value={account}
@@ -459,6 +466,37 @@ export function ActivityListSheet({
                 </li>
               ))}
             </ul>
+            {uncategorized.length > 0 && (
+              <>
+                <h3 className="text-sm font-medium">Uncategorized expenses</h3>
+                <ul className="space-y-2">
+                  {uncategorized
+                    .slice(0, Math.max(0, limit - pending.length))
+                    .map((row) => (
+                      <li key={row._id}>
+                        <button
+                          type="button"
+                          className={rowClass}
+                          onClick={() => openDetail(() => onEdit(row))}
+                        >
+                          <span className="min-w-0">
+                            <span className="block break-words text-sm font-medium">
+                              {row.description}
+                            </span>
+                            <span className="block text-xs text-muted-foreground">
+                              {row.date} · {accountNames.get(row.accountId)} ·
+                              Choose category
+                            </span>
+                          </span>
+                          <span className="shrink-0 text-sm font-medium tabular-nums">
+                            {formatMoney(row.amountCents)}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                </ul>
+              </>
+            )}
           </>
         )}
         {view === "scheduled" && (
@@ -480,6 +518,9 @@ export function ActivityListSheet({
                     </p>
                     <p className="text-xs text-muted-foreground">
                       {row.dueDate} ·{" "}
+                      {accountNames.get(row.accountId ?? "") ??
+                        "Choose account"}{" "}
+                      ·{" "}
                       {row.amountCents === null
                         ? "Amount unknown"
                         : formatMoney(row.amountCents)}

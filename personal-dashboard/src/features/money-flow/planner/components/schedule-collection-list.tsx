@@ -6,6 +6,10 @@ import { formatMoney } from "../../calculations";
 import { addMonths } from "../../months";
 import { FREQUENCIES, schedulePayments } from "../recurrence";
 import type { FinancialAccount, Payment } from "../types";
+import {
+  schedulePurposeLabels,
+  type SchedulePurpose,
+} from "../schedule-purpose";
 import type { PlannerData } from "../use-planner";
 import { displayDate, paymentAmount } from "../../formatting";
 
@@ -14,6 +18,7 @@ export type CollectionSchedule = Readonly<
   ScheduleRecord & {
     current: ScheduleRecord;
     versions: PlannerData["scheduleVersions"];
+    displayPurpose: SchedulePurpose | null;
   }
 >;
 
@@ -22,8 +27,6 @@ type ScheduleListProps = Readonly<{
   chargesBySeries: ReadonlyMap<string, readonly Payment[]>;
   accounts: readonly FinancialAccount[];
   month: string;
-  nextLabel: string;
-  editLabel: string;
   canvasLink?: (account?: FinancialAccount) => string;
   onEdit: (item: ScheduleRecord) => void;
 }>;
@@ -64,8 +67,6 @@ function ScheduleCollectionRow({
   charges,
   accounts,
   month,
-  nextLabel,
-  editLabel,
   canvasLink,
   onEdit,
 }: Readonly<
@@ -84,12 +85,24 @@ function ScheduleCollectionRow({
     chargeAccounts.size === 1
       ? accounts.find((value) => chargeAccounts.has(value.id))
       : undefined;
-  const href = ordered.length > 0 && canvasLink?.(payingAccount);
+  const purpose = item.displayPurpose;
+  const href =
+    purpose === "subscription" &&
+    ordered.length > 0 &&
+    canvasLink?.(payingAccount);
+  const monthlyAmount = ordered.reduce(
+    (total, payment) => total + (payment.amountCents ?? 0),
+    0
+  );
+  const showMonthlyAmount =
+    ordered.length > 1 &&
+    ordered.every((payment) => payment.amountCents !== null);
   return (
     <div className="flex flex-wrap items-center justify-between gap-5 p-5">
       <div className="min-w-0">
         <h2 className="font-semibold">{item.name}</h2>
         <p className="mt-1 text-sm text-muted-foreground">
+          {purpose && schedulePurposeLabels[purpose] + " · "}
           {FREQUENCIES[item.frequency]} ·{" "}
           {account?.name ?? "Account not assigned"} · {item.status}
         </p>
@@ -115,7 +128,7 @@ function ScheduleCollectionRow({
         ) : (
           <p className="mt-2 text-xs text-muted-foreground">
             {next
-              ? `${nextLabel}: ${displayDate(next)}, ${next.slice(0, 4)}`
+              ? `Next payment ${displayDate(next)}, ${next.slice(0, 4)}`
               : "No upcoming payment on this schedule"}
           </p>
         )}
@@ -133,6 +146,11 @@ function ScheduleCollectionRow({
               {formatMoney(Math.round(item.amountCents / 12))}/month equivalent
             </p>
           )}
+          {showMonthlyAmount && (
+            <p className="mt-1 text-xs text-muted-foreground">
+              {formatMoney(monthlyAmount)} this month
+            </p>
+          )}
           {item.estimated && (
             <p className="text-xs text-muted-foreground">Estimated</p>
           )}
@@ -145,8 +163,12 @@ function ScheduleCollectionRow({
               </Link>
             </Button>
           )}
-          <Button variant="outline" onClick={() => onEdit(item.current)}>
-            {editLabel}
+          <Button
+            variant="outline"
+            aria-label={"Edit " + item.name}
+            onClick={() => onEdit(item.current)}
+          >
+            Edit
           </Button>
         </div>
       </div>

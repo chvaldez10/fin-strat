@@ -271,10 +271,15 @@ export function activityFlowItems(
         data: {
           kind: group.type === "savings" ? "account" : "expense",
           label: item.item.name,
-          caption: canvasGroupTypes[group.type].name,
-          monthlyAmountCents: item.amount,
+          caption: account
+            ? canvasGroupTypes[group.type].name
+            : (workspace.accountNames.get(item.item.accountId) ??
+              canvasGroupTypes[group.type].name),
+          monthlyAmountCents: item.records.length ? item.amount : undefined,
           amountCaption: group.amountCaption,
-          note: scheduledAmount(item.scheduled),
+          note:
+            scheduledAmount(item.scheduled) ??
+            (item.records.length ? undefined : "No payments yet"),
         },
       });
     }

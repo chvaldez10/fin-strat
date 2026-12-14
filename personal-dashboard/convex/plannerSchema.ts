@@ -37,8 +37,17 @@ export const paymentValues = v.object({
   statementMonth: v.union(v.string(), v.null()),
   statementAmountCents: v.union(v.number(), v.null()),
 });
+const schedulePurpose = v.union(
+  v.literal("bill"),
+  v.literal("subscription"),
+  v.literal("savingsContribution"),
+  v.literal("income"),
+  v.literal("transfer")
+);
 export const scheduleValues = v.object({
   ...paymentFields,
+  // Accept records and requests from the transitional schema. New versions derive this.
+  purpose: v.optional(schedulePurpose),
   frequency,
   startDate: v.string(),
   endDate: v.union(v.string(), v.null()),
@@ -54,6 +63,13 @@ export const plannerTables = {
     ownerId: v.id("users"),
     startMonth: v.string(),
     scheduleRevision: v.number(),
+    categoryMigrationCursor: v.optional(v.union(v.string(), v.null())),
+    canvasAccounts: v.optional(
+      v.object({
+        activity: v.union(v.string(), v.null()),
+        scheduled: v.union(v.string(), v.null()),
+      })
+    ),
   }).index("by_ownerId", ["ownerId"]),
   moneyPlannerAccounts: defineTable({
     ownerId: v.id("users"),
@@ -120,6 +136,7 @@ export const plannerTables = {
     month: v.string(),
     carryInCents: v.union(v.number(), v.null()),
     carryOutCents: v.union(v.number(), v.null()),
+    openingBalances: v.optional(v.record(v.string(), v.number())),
     closed: v.boolean(),
     revision: v.number(),
     generatedRevision: v.number(),

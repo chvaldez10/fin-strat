@@ -2,6 +2,7 @@ import { v, ConvexError } from "convex/values";
 import { mutation } from "./_generated/server";
 import { requireUser } from "./permissions";
 import { scheduleValues } from "./plannerSchema";
+import { schedulePurpose } from "../src/features/money-flow/planner/schedule-purpose";
 import {
   checkPayment,
   checkDate,
@@ -20,8 +21,8 @@ export const save = mutation({
     month: v.string(),
   },
   handler: async (ctx, args) => {
-    const user = await requireUser(ctx),
-      values = args.values;
+    const user = await requireUser(ctx);
+    const { purpose: storedPurpose, ...values } = args.values;
     checkDate(args.effectiveFrom);
     await checkPayment(ctx, user._id, {
       ...values,
@@ -29,10 +30,13 @@ export const save = mutation({
       statementMonth: null,
       statementAmountCents: null,
     });
-    if (values.kind === "cardPayment")
+    const purpose = schedulePurpose(values);
+    if (!purpose)
       throw new ConvexError(
         "Use a monthly credit statement to plan a card payment."
       );
+    if (storedPurpose && storedPurpose !== purpose)
+      throw new ConvexError("Choose a purpose that matches the payment type.");
     if (values.endDate) {
       checkDate(values.endDate);
       if (values.endDate < values.startDate)
@@ -113,6 +117,7 @@ export const save = mutation({
         : old.monthOverrides;
       await ctx.db.patch(old._id, {
         effectiveTo: args.effectiveFrom,
+        purpose: undefined,
         revision: old.revision + 1,
       });
     }

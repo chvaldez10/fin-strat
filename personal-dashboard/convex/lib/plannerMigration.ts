@@ -8,6 +8,27 @@ import {
 } from "../../src/lib/date-only";
 import { accountsFor, seriesFor, checkMoney } from "./planner";
 
+export async function legacyCanvasAccounts(
+  ctx: MutationCtx,
+  ownerId: Id<"users">
+) {
+  const root = await ctx.db
+    .query("moneyFlowDocuments")
+    .withIndex("by_owner", (q) => q.eq("ownerId", ownerId))
+    .unique();
+  if (!root) return { activity: null, scheduled: null };
+  const first = await ctx.db
+    .query("moneyFlowAccounts")
+    .withIndex("by_owner_document", (q) =>
+      q.eq("ownerId", ownerId).eq("documentId", root._id)
+    )
+    .first();
+  return {
+    activity: first?.accountId ?? null,
+    scheduled: root.view.selectedAccountId || null,
+  };
+}
+
 /** Copy legacy financial intent once. Original graph records remain intact. */
 export async function importLegacyPlan(ctx: MutationCtx, ownerId: Id<"users">) {
   const root = await ctx.db

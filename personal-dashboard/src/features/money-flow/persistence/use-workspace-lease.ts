@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "@convex/_generated/api";
-import type { MoneyFlowPlan } from "./convex-types";
+import type { WorkspaceTarget } from "./convex-types";
 
 type Grant = Extract<
   FunctionReturnType<typeof api.moneyFlowSessions.acquire>,
@@ -17,9 +17,7 @@ export type WorkspaceLeaseStatus =
   | "displaced"
   | "expired"
   | "error";
-type Session = {
-  documentId: MoneyFlowPlan["_id"];
-  accountId: string;
+type Session = WorkspaceTarget & {
   sessionId: string;
   claim: Promise<FunctionReturnType<typeof api.moneyFlowSessions.acquire>>;
   startedAt: number;
@@ -30,12 +28,12 @@ type Session = {
 let reloadClaimed = false;
 
 /** Normal opens never steal control; document reloads and explicit actions can. */
-export function useWorkspaceLease(root: MoneyFlowPlan, accountId: string) {
+export function useWorkspaceLease({ accountId, documentId }: WorkspaceTarget) {
   const acquire = useMutation(api.moneyFlowSessions.acquire);
   const renew = useMutation(api.moneyFlowSessions.renew);
   const release = useMutation(api.moneyFlowSessions.release);
   const current = useQuery(api.moneyFlowSessions.current, {
-    documentId: root._id,
+    documentId,
     accountId,
   });
   const session = useRef<Session | null>(null);
@@ -56,12 +54,12 @@ export function useWorkspaceLease(root: MoneyFlowPlan, accountId: string) {
     const value = session.current;
     return (
       !!value?.active &&
-      value.documentId === root._id &&
+      value.documentId === documentId &&
       value.accountId === accountId &&
       value.sessionId === editorSessionId &&
       value.deadline > performance.now()
     );
-  }, [root._id, accountId, editorSessionId]);
+  }, [documentId, accountId, editorSessionId]);
   const onLost = useCallback(() => {
     // An old editor can finish a rejected request after a newer takeover.
     if (session.current?.sessionId === editorSessionId) block("displaced");
@@ -76,10 +74,10 @@ export function useWorkspaceLease(root: MoneyFlowPlan, accountId: string) {
   }, []);
 
   useEffect(() => {
-    const canvas = { documentId: root._id, accountId };
+    const canvas = { documentId, accountId };
     if (
-      session.current?.documentId !== canvas.documentId ||
-      session.current.accountId !== canvas.accountId
+      session.current?.accountId !== canvas.accountId ||
+      session.current.documentId !== canvas.documentId
     )
       session.current = null;
     if (!session.current) {
@@ -208,7 +206,7 @@ export function useWorkspaceLease(root: MoneyFlowPlan, accountId: string) {
           .catch(() => {}); // A closed/offline browser is covered by expiry.
       });
     };
-  }, [root._id, accountId, acquire, renew, release, block, requestVersion]);
+  }, [documentId, accountId, acquire, renew, release, block, requestVersion]);
 
   const displaced = !!(
     state.grant &&

@@ -24,7 +24,7 @@ export const save = mutation({
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
     await checkPayment(ctx, user._id, args.values);
-    await checkCanvasWrite(ctx, args.canvas);
+    await checkCanvasWrite(ctx, args.canvas, user._id);
     if (
       args.values.kind === "cardPayment" &&
       (!args.values.statementMonth || !args.values.accountId)
@@ -117,7 +117,7 @@ export const setStatus = mutation({
       args.id,
       args.expectedRevision
     );
-    await checkCanvasWrite(ctx, args.canvas);
+    await checkCanvasWrite(ctx, args.canvas, user._id);
     if (
       args.status === "skipped" &&
       (await activityForPayment(ctx, user._id, item._id))

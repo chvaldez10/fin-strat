@@ -1,12 +1,16 @@
 import Link from "next/link";
 import type { ComponentProps } from "react";
 import { Button } from "@/components/ui/button";
+import { displayDate, paymentAmount } from "../../formatting";
 import type { ActivityData } from "../activity-data";
 import {
   activityListRecords,
   type ActivityWorkspaceData,
 } from "../activity-workspace-data";
 import type { FinancialAccount } from "../types";
+import type { monthlyForecast } from "../monthly-forecast";
+import type { PlannerData } from "../use-planner";
+import { MonthReviewEditor } from "./month-review-editor";
 import { AccountEditor } from "./account-editor";
 import { ActivityEntryEditor } from "./activity-entry-editor";
 import { ActivityCanvasEditor } from "./activity-canvas-editor";
@@ -26,6 +30,7 @@ import {
   reviewList,
   type ActivityDraft,
   type ActivityListPanel,
+  type CreatedCanvasNode,
   type ActivityPanel,
 } from "./activity-panels";
 
@@ -56,6 +61,8 @@ function ActivityPanels({
   data,
   accounts,
   workspace,
+  planner,
+  forecast,
   accountId,
   canLog,
   accountDetailsLink,
@@ -69,25 +76,35 @@ function ActivityPanels({
   data: ActivityData;
   accounts: FinancialAccount[];
   workspace: ActivityWorkspaceData;
+  planner: PlannerData;
+  forecast?: ReturnType<typeof monthlyForecast>;
   accountId?: string;
   canLog: boolean;
   accountDetailsLink: (accountId: string) => string;
   onAccountCreated?: (id: string) => void;
-  onCanvasNodeCreated: (id: string) => void;
+  onCanvasNodeCreated: (node: CreatedCanvasNode) => void;
   onShow: (panel: ActivityPanel | null) => void;
   onLog: (draft: ActivityDraft, back?: ActivityListPanel) => void;
 }>) {
-  if (panel.kind === "canvas-group" || panel.kind === "canvas-item")
+  if (panel.kind === "canvas-group" || panel.kind === "canvas-item") {
+    const back = panel.kind === "canvas-item" ? panel.back : undefined;
     return (
       <ActivityCanvasEditor
         panel={panel}
+        month={month}
         accounts={accounts}
         selectedAccountId={accountId}
-        onClose={() => show(null)}
-        onCreated={onCanvasNodeCreated}
+        groups={workspace.canvasGroups}
+        onClose={() => show(back ?? null)}
+        onCreated={(node) =>
+          back
+            ? show({ ...back, view: "scheduled" })
+            : onCanvasNodeCreated(node)
+        }
       />
     );
-  const { scheduled, totals } = workspace;
+  }
+  const { scheduled, allScheduled, totals } = workspace;
   const showCategoryActivity = (category: { id: string }) =>
     show({
       kind: "list",
@@ -108,6 +125,8 @@ function ActivityPanels({
 
   const listPanel = panel.kind === "list" ? panel : panel.back;
   const filter = listPanel?.filter;
+  const cashCheck = listPanel?.cashCheck ? forecast : undefined;
+  const payday = cashCheck?.payday;
   const list = listPanel ? activityListRecords(workspace, filter) : undefined;
   const canvasItem =
     filter?.canvasItemId &&
@@ -125,6 +144,17 @@ function ActivityPanels({
   const bank =
     accounts.find((item) => item.id === accountId && item.kind !== "credit") ??
     accounts.find((item) => item.kind !== "credit");
+  const draft = panel.kind === "entry" ? panel.draft : undefined;
+  const draftItemId = draft?.canvasItem?.id ?? draft?.entry?.groupItemId;
+  const draftItem = draftItemId && workspace.canvasItems.get(draftItemId)?.item;
+  const availablePayments = draft?.imported ? allScheduled : scheduled;
+  const entryPayments = draftItem
+    ? availablePayments.filter((payment) => {
+        if (draftItem.seriesId) return payment.seriesId === draftItem.seriesId;
+        const scheduledBill = workspace.scheduledBill(payment);
+        return !scheduledBill || scheduledBill.id === draftItem.id;
+      })
+    : availablePayments;
   const cardPayment = filter?.type === "cardPayment";
   const incomingTransfer =
     filter?.type === "transfer" && filter.direction === "in";
@@ -137,17 +167,39 @@ function ActivityPanels({
     <>
       {listPanel && list && (
         <ActivityListSheet
-          key={JSON.stringify([month, listPanel.view, filter])}
+          key={JSON.stringify([month, listPanel.view, filter, !!cashCheck])}
           month={month}
           data={
-            listPanel.view === "review" && filter?.accountId
-              ? data
-              : list.activity
+            cashCheck && listPanel.view === "recorded"
+              ? {
+                  ...list.activity,
+                  entries: list.activity.entries.filter((entry) =>
+                    cashCheck.cashPostedIds.has(entry._id)
+                  ),
+                }
+              : listPanel.view === "review" && filter?.accountId
+                ? data
+                : list.activity
           }
           accounts={accounts}
           scopeAccountId={accountId}
-          scheduled={list.scheduled}
-          title={list.title}
+          scheduled={
+            payday
+              ? list.scheduled.filter((payment) =>
+                  payday.dueIds.has(payment._id)
+                )
+              : list.scheduled
+          }
+          title={
+            listPanel.cashCheck && listPanel.view === "recorded"
+              ? "Recorded cash activity"
+              : payday
+                ? payday.date
+                  ? "Due before payday"
+                  : "Due this month"
+                : list.title
+          }
+          onlyView={!!payday}
           logLabel={
             canvasItem
               ? canvasType === "savings"
@@ -159,12 +211,99 @@ function ActivityPanels({
           active={panel.kind === "list"}
           filter={listPanel.filter}
           header={
-            detailsAccount && (
-              <Button size="sm" variant="outline" asChild>
-                <Link href={accountDetailsLink(detailsAccount.id)}>
-                  Account details
-                </Link>
+            cashCheck && payday ? (
+              <div className="space-y-2 text-sm">
+                {payday.date && (
+                  <p>
+                    Next expected pay {displayDate(payday.date)} ·{" "}
+                    {paymentAmount(payday.expectedIncomeCents)}
+                  </p>
+                )}
+                <dl className="grid grid-cols-2 gap-3">
+                  <div>
+                    <dt className="text-xs text-muted-foreground">
+                      Recorded cash
+                    </dt>
+                    <dd>{paymentAmount(cashCheck.recordedCash)}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-muted-foreground">
+                      Cash after due payments
+                    </dt>
+                    <dd
+                      className={
+                        (payday.projectedCash ?? 0) < 0
+                          ? "font-medium text-destructive"
+                          : undefined
+                      }
+                    >
+                      {payday.dueEstimated &&
+                        payday.projectedCash !== null &&
+                        "≈ "}
+                      {paymentAmount(payday.projectedCash)}
+                    </dd>
+                  </div>
+                </dl>
+                {payday.dueUncertain && (
+                  <p className="text-xs text-muted-foreground">
+                    Check the amounts and accounts on these scheduled payments.
+                  </p>
+                )}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() =>
+                    show({
+                      ...listPanel,
+                      view:
+                        listPanel.view === "recorded"
+                          ? "scheduled"
+                          : "recorded",
+                    })
+                  }
+                >
+                  {listPanel.view === "recorded"
+                    ? "View payments due"
+                    : "View recorded cash activity"}
+                </Button>
+                {cashCheck.opening === null && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() =>
+                      show({ kind: "opening-cash", back: listPanel })
+                    }
+                  >
+                    Set opening cash
+                  </Button>
+                )}
+              </div>
+            ) : canvasType === "household" &&
+              canvasItem &&
+              !canvasItem.seriesId &&
+              !workspace.canvasItems.get(canvasItem.id)?.scheduled.length ? (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  show({
+                    kind: "canvas-item",
+                    groupId: canvasItem.groupId,
+                    bill: canvasItem,
+                    back: listPanel,
+                  })
+                }
+              >
+                Plan payment
               </Button>
+            ) : (
+              detailsAccount && (
+                <Button size="sm" variant="outline" asChild>
+                  <Link href={accountDetailsLink(detailsAccount.id)}>
+                    Account details
+                  </Link>
+                </Button>
+              )
             )
           }
           notice={listPanel.notice ?? list.notice}
@@ -253,7 +392,7 @@ function ActivityPanels({
           draft={panel.draft}
           accounts={accounts}
           categories={data.categories}
-          scheduled={scheduled}
+          scheduled={entryPayments}
           onClose={() => show(panel.back ?? null)}
           onSaved={() =>
             show(
@@ -297,13 +436,25 @@ function ActivityPanels({
         <ActivityImportReview
           row={panel.row}
           data={data}
+          scheduled={allScheduled}
           accountName={
             accounts.find((item) => item.id === panel.row.accountId)?.name ??
             "Account"
           }
           onClose={() => show(panel.back ?? reviewList)}
           onDone={() => show(panel.back ?? reviewList)}
-          onLog={() => log({ imported: panel.row }, panel.back ?? reviewList)}
+          onLog={(planned) =>
+            log({ imported: panel.row, planned }, panel.back ?? reviewList)
+          }
+        />
+      )}
+      {panel.kind === "opening-cash" && (
+        <MonthReviewEditor
+          month={month}
+          data={planner}
+          suggestion={null}
+          openingOnly
+          onClose={() => show(panel.back)}
         />
       )}
       {panel.kind === "account" && (

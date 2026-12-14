@@ -15,9 +15,10 @@ import {
   type Viewport,
 } from "@xyflow/react";
 import { Move, type LucideIcon } from "lucide-react";
+import { cn } from "@/lib/utils";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import type { MoneyFlowPlan } from "../../persistence/convex-types";
+import type { WorkspaceTarget } from "../../persistence/convex-types";
 import type { WorkspaceWriteAccess } from "../../persistence/workspace-write-access";
 import type {
   CanvasPositions,
@@ -66,16 +67,15 @@ export type CanvasFrameState = Readonly<{
   account: FinancialAccount;
   month: string;
   onMonthChange: (month: string) => void;
-  root: MoneyFlowPlan;
+  target: WorkspaceTarget;
   layout: PlannerLayout;
   access: WorkspaceWriteAccess;
 }>;
 
 export function PlannerCanvasFrame({
-  account,
   month,
   onMonthChange,
-  root,
+  target,
   layout,
   access,
   scope,
@@ -104,7 +104,7 @@ export function PlannerCanvasFrame({
       edit: () => void,
       layout: CanvasLayoutActions
     ) => CanvasElementAction[];
-    header: ReactNode;
+    header: ReactNode | ((monthControl: ReactNode) => ReactNode);
     summary?: ReactNode;
     tools: (moveControl: ReactNode, layout: CanvasLayoutActions) => ReactNode;
     project: (positions: CanvasPositions) => CanvasProjection;
@@ -152,8 +152,7 @@ export function PlannerCanvasFrame({
     [loadedLayout]
   );
   const persistence = usePlannerLayout({
-    account,
-    root,
+    target,
     layout,
     access,
     instance,
@@ -296,21 +295,38 @@ export function PlannerCanvasFrame({
     loadedLayout,
     revealNode,
   ]);
+  const customHeader = typeof header === "function";
+  const monthControl = (
+    <CanvasMonthPicker
+      queue={persistence.queue}
+      month={month}
+      onMonthChange={changeMonth}
+      className={
+        customHeader ? "sm:w-full sm:min-w-0 md:min-h-9 md:w-auto" : undefined
+      }
+    />
+  );
   return (
     <TooltipProvider>
       <div className="flex min-h-0 flex-1 flex-col">
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-6">
-          <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto">
-            {header}
-            <CanvasMonthPicker
-              queue={persistence.queue}
-              month={month}
-              onMonthChange={changeMonth}
-            />
-          </div>
+        <div
+          className={cn(
+            "flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border px-4 sm:px-6",
+            customHeader ? "py-2" : "py-3"
+          )}
+        >
+          {customHeader ? (
+            header(monthControl)
+          ) : (
+            <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto">
+              {header}
+              {monthControl}
+            </div>
+          )}
           <CanvasLayoutStatus
             queue={persistence.queue}
             onRetry={persistence.retry}
+            showIdle={scope !== "activity"}
           />
         </div>
         {summary}

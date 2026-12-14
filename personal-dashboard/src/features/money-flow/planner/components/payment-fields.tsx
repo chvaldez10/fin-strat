@@ -39,6 +39,16 @@ export function PaymentFields({
   allowedKinds?: readonly PaymentValues["kind"][];
 }>) {
   const estimateId = useId();
+  const savings = value.kind === "savings";
+  const savingsDestination =
+    savings && value.counterpartyId
+      ? accounts.find((account) => account.id === value.counterpartyId)
+      : undefined;
+  const needsSavingsDestination =
+    savings &&
+    value.counterpartyId !== null &&
+    (savingsDestination?.kind !== "savings" ||
+      value.accountId === value.counterpartyId);
   return (
     <>
       <Field label="Name">
@@ -154,7 +164,9 @@ export function PaymentFields({
           }
         >
           <Select
-            value={value.counterpartyId ?? "none"}
+            value={
+              needsSavingsDestination ? "" : (value.counterpartyId ?? "none")
+            }
             onValueChange={(selected) => {
               const card = accounts.find(
                 (account) =>
@@ -169,15 +181,20 @@ export function PaymentFields({
             }}
           >
             <SelectTrigger aria-label="Destination account">
-              <SelectValue />
+              <SelectValue placeholder="Choose a savings account" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="none">Choose an account</SelectItem>
+              <SelectItem value="none">
+                {savings
+                  ? "External savings or investment"
+                  : "Choose an account"}
+              </SelectItem>
               {accounts
                 .filter((a) =>
                   value.kind === "cardPayment"
                     ? a.kind === "credit"
-                    : a.kind !== "credit" && a.id !== value.accountId
+                    : a.id !== value.accountId &&
+                      (savings ? a.kind === "savings" : a.kind !== "credit")
                 )
                 .map((a) => (
                   <SelectItem key={a.id} value={a.id}>
@@ -195,19 +212,19 @@ export function PaymentFields({
         </p>
       )}
       {value.kind === "expense" && (
-        <Field label="Category">
+        <Field label="Purpose">
           <Select
             value={value.isSubscription ? "subscription" : "payment"}
             onValueChange={(selected) =>
               onChange({ isSubscription: selected === "subscription" })
             }
           >
-            <SelectTrigger aria-label="Expense category">
+            <SelectTrigger aria-label="Expense purpose">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="payment">
-                {schedule ? "Recurring payment" : "Expense"}
+                {schedule ? "Bill" : "Expense"}
               </SelectItem>
               <SelectItem value="subscription">
                 Subscription or membership

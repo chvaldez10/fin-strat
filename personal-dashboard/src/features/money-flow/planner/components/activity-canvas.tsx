@@ -1,19 +1,18 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
 import {
   BackgroundVariant,
   Controls,
   ReactFlow,
   type ReactFlowInstance,
 } from "@xyflow/react";
-import { ChevronLeft, List, Plus } from "lucide-react";
+import { ChevronLeft, Ellipsis, List, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { MonthPicker } from "@/components/ui/month-picker";
 import { CanvasGridBackground } from "../../components/canvas-grid-background";
 import type {
@@ -43,7 +42,8 @@ export function ActivityCanvas({
   month,
   onMonthChange,
   account,
-  openExpenses,
+  view,
+  onViewChange,
   accountControl,
   hasAccounts,
   workspace,
@@ -51,15 +51,16 @@ export function ActivityCanvas({
   summary,
   onActivity,
   onLogBill,
-  onAddIncome,
   onAddGroup,
   onAddItem,
+  mappingStatus,
 }: Readonly<{
   frame?: CanvasFrameState;
   month: string;
   onMonthChange: (month: string) => void;
   account?: FinancialAccount;
-  openExpenses: boolean;
+  view: ActivityCanvasView;
+  onViewChange: (view: ActivityCanvasView) => void;
   accountControl?: ReactNode;
   hasAccounts: boolean;
   workspace: ActivityWorkspaceData;
@@ -67,25 +68,24 @@ export function ActivityCanvas({
   summary: ReactNode;
   onActivity: (filter?: ActivityFilter, view?: "scheduled") => void;
   onLogBill?: () => void;
-  onAddIncome?: () => void;
   onAddGroup?: () => void;
-  onAddItem?: (
-    id: Exclude<ActivityCanvasView, "overview">,
-    name: string
-  ) => void;
+  onAddItem?: (groupId?: ActivityCanvasView) => void;
+  mappingStatus?: string;
 }>) {
   const accountId = account?.id;
-  const [selection, setSelection] = useState<{
-    accountId?: string;
-    view: ActivityCanvasView;
-  }>(() => ({ accountId, view: openExpenses ? "expenses" : "overview" }));
-  const view =
-    selection.accountId === accountId || selection.view === "expenses"
-      ? selection.view
-      : "overview";
+  const isOverview = view === "overview";
   const group = describeActivityGroup(workspace, view);
-  const openView = (next: ActivityCanvasView) =>
-    setSelection({ accountId, view: next });
+  const overviewTitle = accountControl
+    ? "Activity overview"
+    : activityAccountName(account);
+  const title = group?.label ?? (isOverview ? overviewTitle : "Expense group");
+  const addLabel = group
+    ? group.type === "household"
+      ? "Add bill"
+      : group.type === "savings"
+        ? "Add savings card"
+        : "Add expense card"
+    : "Map expense";
   const openGroupTransactions = () => {
     if (group) onActivity(group.filter);
   };
@@ -122,52 +122,81 @@ export function ActivityCanvas({
     else {
       const item = items.find((item) => item.id === id);
       if (!item) return false;
-      if (item.group) openView(item.group);
+      if (item.group) onViewChange(item.group);
       else onActivity(item.filter, item.initialView);
     }
     return true;
   };
-  const header = (
+  const renderHeader = (monthControl: ReactNode) => (
+    <header className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-2 md:flex md:flex-wrap md:gap-x-3">
+      <div className="flex min-w-0 items-center gap-1">
+        {!isOverview && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Back to overview"
+            onClick={() => onViewChange("overview")}
+          >
+            <ChevronLeft aria-hidden="true" />
+          </Button>
+        )}
+        <h1 className="wrap-anywhere text-sm font-semibold">{title}</h1>
+      </div>
+      <div className="flex items-center gap-1.5">
+        {onAddItem && (isOverview || group) && (
+          <Button size="sm" onClick={() => onAddItem(group ? view : undefined)}>
+            <Plus aria-hidden="true" /> {addLabel}
+          </Button>
+        )}
+        {(group || onAddGroup) && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label={group ? "Group actions" : "Canvas actions"}
+              >
+                <Ellipsis aria-hidden="true" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {group ? (
+                <>
+                  <DropdownMenuItem onSelect={openGroupTransactions}>
+                    <List aria-hidden="true" /> View transactions
+                  </DropdownMenuItem>
+                  {view === "household" && onLogBill && (
+                    <DropdownMenuItem onSelect={onLogBill}>
+                      <Plus aria-hidden="true" /> Log payment
+                    </DropdownMenuItem>
+                  )}
+                </>
+              ) : (
+                <DropdownMenuItem onSelect={onAddGroup}>
+                  <Plus aria-hidden="true" /> Add group
+                </DropdownMenuItem>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+      </div>
+      <div className="col-span-2 flex min-w-0 gap-2 md:ml-auto">
+        {accountControl && (
+          <div className="min-w-0 flex-1 md:w-40 md:flex-none">
+            {accountControl}
+          </div>
+        )}
+        <div className="min-w-0 flex-1 md:flex-none">{monthControl}</div>
+      </div>
+    </header>
+  );
+  const canvasSummary = (
     <>
-      {group && (
-        <Button variant="ghost" size="sm" onClick={() => openView("overview")}>
-          <ChevronLeft aria-hidden="true" /> Overview
-        </Button>
-      )}
-      <h1
-        className={
-          !group && accountControl ? "sr-only" : "mr-2 text-sm font-semibold"
-        }
-      >
-        {group?.label ?? activityAccountName(account)}
-      </h1>
-      {accountControl && (
-        <div className="w-full sm:w-auto">{accountControl}</div>
-      )}
-      {group && view !== "overview" && onAddItem && (
-        <Button size="sm" onClick={() => onAddItem(view, group.label)}>
-          <Plus aria-hidden="true" /> Add item
-        </Button>
-      )}
-      {view === "household" && onLogBill && (
-        <Button size="sm" variant="outline" onClick={onLogBill}>
-          <Plus aria-hidden="true" /> Log bill
-        </Button>
-      )}
-      {group && (
-        <Button size="sm" variant="outline" onClick={openGroupTransactions}>
-          <List aria-hidden="true" /> View transactions
-        </Button>
-      )}
-      {!group && onAddIncome && (
-        <Button size="sm" variant="outline" onClick={onAddIncome}>
-          <Plus aria-hidden="true" /> Add income
-        </Button>
-      )}
-      {!group && onAddGroup && (
-        <Button size="sm" onClick={onAddGroup}>
-          <Plus aria-hidden="true" /> Add group
-        </Button>
+      {isOverview && summary}
+      {mappingStatus && (
+        <output className="block shrink-0 border-b border-border px-4 py-2 text-xs text-muted-foreground sm:px-6">
+          {mappingStatus}
+        </output>
       )}
     </>
   );
@@ -179,8 +208,8 @@ export function ActivityCanvas({
         viewKey={view}
         revealNode={revealNode}
         layoutNamespace={account ? `bank:${account.id}:` : ""}
-        header={header}
-        summary={summary}
+        header={renderHeader}
+        summary={canvasSummary}
         tools={(moveControl) =>
           moveControl && (
             <div className="absolute bottom-4 left-4 z-20 rounded-lg border bg-card p-1 shadow-sm">
@@ -193,8 +222,12 @@ export function ActivityCanvas({
         inspect={() => null}
         interactionHint={
           group
-            ? "Click a card to see its transactions."
-            : "Click Household bills or Expenses to open its canvas."
+            ? items.length
+              ? "Drag cards to arrange them. Click a card to see its transactions."
+              : mappingStatus
+                ? ""
+                : "Use " + addLabel + " to place your first card."
+            : "Use Map expense to add a card, or open a group to see its cards."
         }
       />
     );
@@ -202,17 +235,17 @@ export function ActivityCanvas({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-3 sm:px-6">
-        {header}
-        <div className="w-full sm:w-auto">
+      <div className="shrink-0 border-b border-border px-4 py-2 sm:px-6">
+        {renderHeader(
           <MonthPicker
             aria-label="Activity month"
+            className="md:min-h-9 md:w-auto"
             value={month}
             onValueChange={onMonthChange}
           />
-        </div>
+        )}
       </div>
-      {summary}
+      {canvasSummary}
       {!hasAccounts ? (
         <p className="p-6 text-sm text-muted-foreground">
           Add an account to see its monthly activity.

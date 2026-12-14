@@ -2,6 +2,7 @@ import { ConvexError } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { accountFor, bounded, checkDate, checkMoney } from "./planner";
+import { categoryTreeReady, findCanvasCategory } from "./canvasCategories";
 import {
   categoryKind,
   DEFAULT_CATEGORIES,
@@ -27,19 +28,36 @@ export async function requireActivityCanvasAccount(
   return account;
 }
 
-export async function requireActivityGroupType(
+export async function requireActivityGroup(
   ctx: Ctx,
   ownerId: Id<"users">,
   accountId: string,
-  groupId: Doc<"moneyActivityGroupItems">["groupId"]
+  groupId: string
 ) {
   const builtIn = builtInCanvasGroupType(groupId);
-  if (builtIn) return builtIn;
+  if (builtIn) return { type: builtIn, parentId: groupId, canvasId: groupId };
+  const category = await findCanvasCategory(ctx, ownerId, groupId);
+  if (category) {
+    if (
+      !category.canvasType ||
+      category.accountId !== accountId ||
+      category.parentId
+    )
+      throw new ConvexError("Choose a group on this account.");
+    return {
+      type: category.canvasType,
+      parentId: category._id,
+      canvasId: category.legacyCanvasId ?? category._id,
+    };
+  }
   const id = ctx.db.normalizeId("moneyActivityGroups", groupId);
-  const group = id ? await ctx.db.get("moneyActivityGroups", id) : null;
+  const group =
+    id && !(await categoryTreeReady(ctx, ownerId))
+      ? await ctx.db.get(id)
+      : null;
   if (!group || group.ownerId !== ownerId || group.accountId !== accountId)
     throw new ConvexError("Choose a group on this account.");
-  return group.type;
+  return { type: group.type, parentId: groupId, canvasId: groupId };
 }
 
 export function activityMonth(ctx: Ctx, ownerId: Id<"users">, month: string) {
@@ -55,7 +73,9 @@ export async function activityCategories(ctx: Ctx, ownerId: Id<"users">) {
   const custom = await bounded(
     ctx.db
       .query("moneyActivityCategories")
-      .withIndex("by_ownerId", (q) => q.eq("ownerId", ownerId))
+      .withIndex("by_ownerId_and_accountId", (q) =>
+        q.eq("ownerId", ownerId).eq("accountId", undefined)
+      )
       .take(MAX_ACTIVITY_CATEGORIES + 1),
     MAX_ACTIVITY_CATEGORIES,
     "activity categories"
@@ -77,7 +97,29 @@ async function activityCategory(
   const categoryId = ctx.db.normalizeId("moneyActivityCategories", id);
   if (!categoryId) return null;
   const category = await ctx.db.get("moneyActivityCategories", categoryId);
-  return category?.ownerId === ownerId ? category : null;
+  return category?.ownerId === ownerId && category.accountId === undefined
+    ? category
+    : null;
+}
+
+/** Present the category path through the existing canvas and report fields. */
+export function projectEntryCategory(
+  entry: Doc<"moneyActivityEntries">,
+  category: Doc<"moneyActivityCategories"> | null | undefined
+) {
+  if (
+    !category?.parentId ||
+    !category.canvasType ||
+    category.ownerId !== entry.ownerId ||
+    category.accountId !== entry.accountId
+  )
+    return entry;
+
+  return {
+    ...entry,
+    categoryId: canvasGroupTypes[category.canvasType].categoryId,
+    groupItemId: category.legacyCanvasId ?? category._id,
+  };
 }
 
 export function activityEntries(ctx: Ctx, ownerId: Id<"users">, month: string) {
@@ -123,21 +165,35 @@ export async function validateActivity(
   if (!source || (values.destinationId !== null && !destination))
     throw new ConvexError("Choose an available account.");
   const kind = categoryKind(values.kind);
+  const canvasItem = values.groupItemId
+    ? await findCanvasCategory(ctx, ownerId, values.groupItemId)
+    : null;
   if (values.groupItemId) {
-    const item = await ctx.db.get(
-      "moneyActivityGroupItems",
-      values.groupItemId
-    );
-    if (!item || item.ownerId !== ownerId || item.accountId !== source.id)
-      throw new ConvexError("Choose a group item on this account.");
-    const type = await requireActivityGroupType(
-      ctx,
-      ownerId,
-      source.id,
-      item.groupId
-    );
-    const group = canvasGroupTypes[type];
-    if (group.kind !== kind || values.categoryId !== group.categoryId)
+    let type = canvasItem?.canvasType;
+    if (canvasItem) {
+      if (canvasItem.accountId !== source.id || !canvasItem.parentId)
+        throw new ConvexError("Choose a group item on this account.");
+    } else {
+      const id = ctx.db.normalizeId(
+        "moneyActivityGroupItems",
+        values.groupItemId
+      );
+      const legacy =
+        id && !(await categoryTreeReady(ctx, ownerId))
+          ? await ctx.db.get(id)
+          : null;
+      if (
+        !legacy ||
+        legacy.ownerId !== ownerId ||
+        legacy.accountId !== source.id
+      )
+        throw new ConvexError("Choose a group item on this account.");
+      type = (
+        await requireActivityGroup(ctx, ownerId, source.id, legacy.groupId)
+      ).type;
+    }
+    const group = type ? canvasGroupTypes[type] : null;
+    if (!group || group.kind !== kind || values.categoryId !== group.categoryId)
       throw new ConvexError(
         "Choose a transaction type and category matching the group item."
       );
@@ -170,6 +226,7 @@ export async function validateActivity(
     !["transfer", "savings", "cardPayment"].includes(values.kind)
   )
     throw new ConvexError("This activity has a single account.");
+  return canvasItem;
 }
 
 export function validateStatementValues(

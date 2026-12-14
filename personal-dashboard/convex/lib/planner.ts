@@ -1,4 +1,4 @@
-import { ConvexError, v } from "convex/values";
+import { ConvexError, v, type Infer } from "convex/values";
 import { ownedDocument } from "./moneyFlowAccess";
 import { assertWorkspaceLease } from "./workspaceLease";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
@@ -11,32 +11,42 @@ import type {
   Schedule,
 } from "../../src/features/money-flow/planner/types";
 
-export const canvasWriteSession = v.optional(
-  v.object({
-    documentId: v.id("moneyFlowDocuments"),
-    accountId: v.string(),
-    sessionId: v.string(),
-  })
-);
+export const plannerCanvasArgs = {
+  documentId: v.optional(v.id("moneyFlowDocuments")),
+  accountId: v.string(),
+};
+const canvasSession = v.object({
+  ...plannerCanvasArgs,
+  sessionId: v.string(),
+});
+export const canvasWriteSession = v.optional(canvasSession);
+
 export async function checkCanvasWrite(
   ctx: MutationCtx,
-  session:
-    | {
-        documentId: Id<"moneyFlowDocuments">;
-        accountId: string;
-        sessionId: string;
-      }
-    | undefined
+  session: Infer<typeof canvasWriteSession>,
+  ownerId: Id<"users">
 ) {
-  if (session) {
+  if (!session) return;
+  if (session.documentId) {
     const document = await ownedDocument(ctx, session.documentId);
+    if (document.ownerId !== ownerId)
+      throw new ConvexError("Account canvas unavailable.");
     await assertWorkspaceLease(
       ctx,
-      document,
+      ownerId,
       session.accountId,
       session.sessionId
     );
+    return;
   }
+  const account = await plannerCanvasAccount(ctx, ownerId, session.accountId);
+  if (!account) throw new ConvexError("Account canvas unavailable.");
+  await assertWorkspaceLease(
+    ctx,
+    ownerId,
+    canvasAccountKey(account),
+    session.sessionId
+  );
 }
 
 export const MAX_SERIES = 1000,
@@ -101,6 +111,24 @@ export function accountFor(
     )
     .unique();
 }
+/** Stable alias for layouts and leases created before planner IDs were used. */
+export function canvasAccountKey(account: Doc<"moneyPlannerAccounts">) {
+  return account.legacyAccountId ?? account.id;
+}
+
+export async function plannerCanvasAccount(
+  ctx: QueryCtx | MutationCtx,
+  ownerId: Id<"users">,
+  accountId: string
+) {
+  const account =
+    (await accountFor(ctx, ownerId, accountId)) ??
+    (await accountsFor(ctx, ownerId)).find(
+      (row) => row.legacyAccountId === accountId
+    );
+  return account?.kind === "credit" ? null : (account ?? null);
+}
+
 export function seriesFor(ctx: QueryCtx | MutationCtx, ownerId: Id<"users">) {
   return bounded(
     ctx.db
@@ -256,6 +284,14 @@ export async function checkPayment(
     );
   if (values.kind === "cardPayment" && target?.kind !== "credit")
     throw new ConvexError("Choose the credit account being paid.");
+  if (
+    values.kind === "savings" &&
+    target &&
+    (target.kind !== "savings" || target.id === source?.id)
+  )
+    throw new ConvexError(
+      "Choose a different savings account as the destination."
+    );
   if (
     values.kind !== "cardPayment" &&
     (values.statementMonth || values.statementAmountCents !== null)

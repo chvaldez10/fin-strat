@@ -116,12 +116,12 @@ export default defineSchema({
     .index("by_document_account", ["documentId", "accountId"]),
   moneyFlowWorkspaceLeases: defineTable({
     ownerId: v.id("users"),
-    documentId: v.id("moneyFlowDocuments"),
+    documentId: v.optional(v.id("moneyFlowDocuments")),
     accountId: v.string(),
     sessionId: v.union(v.string(), v.null()),
     generation: v.number(),
     expiresAt: v.number(),
-  }).index("by_documentId_and_accountId", ["documentId", "accountId"]),
+  }).index("by_ownerId_and_accountId", ["ownerId", "accountId"]),
   watchlistCaptures: defineTable({
     ownerId: v.id("users"),
     text: v.string(),

@@ -84,7 +84,13 @@ export function matchesScheduledActivity(
 }
 
 /** A transfer can be matched to a posted row on either of its accounts. */
-export function matchesStatement(entry: ActivityValues, row: StatementRow) {
+export function matchesStatement(
+  entry: Pick<
+    ActivityValues,
+    "amountCents" | "date" | "accountId" | "destinationId" | "kind"
+  >,
+  row: StatementRow
+) {
   if (entry.amountCents !== row.amountCents || entry.date !== row.date)
     return false;
   if (entry.accountId === row.accountId)
@@ -93,6 +99,17 @@ export function matchesStatement(entry: ActivityValues, row: StatementRow) {
       (entry.kind === "income" || entry.kind === "refund" ? "in" : "out")
     );
   return entry.destinationId === row.accountId && row.direction === "in";
+}
+
+export function uncategorizedExpenses<
+  T extends Pick<ActivityValues, "kind" | "categoryId">,
+>(entries: readonly T[], categories: readonly ActivityCategory[]) {
+  const ids = new Set(categories.map((category) => category.id));
+  return entries.filter(
+    (entry) =>
+      (entry.kind === "expense" || entry.kind === "refund") &&
+      !ids.has(entry.categoryId ?? "")
+  );
 }
 
 export function summarizeActivity(

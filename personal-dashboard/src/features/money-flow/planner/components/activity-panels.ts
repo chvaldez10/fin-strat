@@ -25,16 +25,22 @@ export type CanvasSetupPanel =
   | { kind: "canvas-group" }
   | {
       kind: "canvas-item";
-      groupId: SavedCanvasItem["groupId"];
-      groupName: string;
-      accountId?: string;
+      groupId?: SavedCanvasItem["groupId"];
+      bill?: SavedCanvasItem;
+      back?: ActivityListPanel;
     };
+
+export type CreatedCanvasNode = {
+  id: string;
+  groupId?: SavedCanvasItem["groupId"];
+};
 
 export type ActivityListPanel = {
   kind: "list";
   view: ActivityListView;
   filter?: ActivityFilter;
   notice?: string;
+  cashCheck?: true;
 };
 export type ActivityPanel =
   | ActivityListPanel
@@ -45,6 +51,7 @@ export type ActivityPanel =
   | { kind: "import"; back?: ActivityListPanel }
   | { kind: "review"; row: ImportedActivity; back?: ActivityListPanel }
   | { kind: "plan"; categoryId?: string }
+  | { kind: "opening-cash"; back: ActivityListPanel }
   | { kind: "account"; accountId?: string; back?: ActivityListPanel }
   | { kind: "scheduled-payment"; payment: Payment; back: ActivityListPanel };
 

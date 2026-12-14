@@ -1,18 +1,18 @@
 import { ConvexError } from "convex/values";
 import type { QueryCtx, MutationCtx } from "../_generated/server";
-import type { Doc } from "../_generated/dataModel";
+import type { Id } from "../_generated/dataModel";
 
 export const WORKSPACE_LEASE_MS = 90_000;
 
 export function workspaceLease(
   ctx: QueryCtx | MutationCtx,
-  document: Doc<"moneyFlowDocuments">,
+  ownerId: Id<"users">,
   accountId: string
 ) {
   return ctx.db
     .query("moneyFlowWorkspaceLeases")
-    .withIndex("by_documentId_and_accountId", (q) =>
-      q.eq("documentId", document._id).eq("accountId", accountId)
+    .withIndex("by_ownerId_and_accountId", (q) =>
+      q.eq("ownerId", ownerId).eq("accountId", accountId)
     )
     .unique();
 }
@@ -20,14 +20,14 @@ export function workspaceLease(
 /** Checked in the same transaction as a write, fencing out displaced clients. */
 export async function assertWorkspaceLease(
   ctx: MutationCtx,
-  document: Doc<"moneyFlowDocuments">,
+  ownerId: Id<"users">,
   accountId: string,
   sessionId: string
 ) {
-  const lease = await workspaceLease(ctx, document, accountId);
+  const lease = await workspaceLease(ctx, ownerId, accountId);
   if (
     !lease ||
-    lease.ownerId !== document.ownerId ||
+    lease.ownerId !== ownerId ||
     lease.sessionId !== sessionId ||
     lease.expiresAt <= Date.now()
   )

@@ -21,6 +21,7 @@ type AccountSwitcherProps = {
   selectedAccountId: string;
   onAccountChange: (accountId: string) => void;
   ariaLabel?: string;
+  compact?: boolean;
   disabled?: boolean;
   allAccounts?: Readonly<{ id: string; label: string }>;
 };
@@ -30,6 +31,7 @@ export function AccountSwitcher({
   selectedAccountId,
   onAccountChange,
   ariaLabel = "Switch bank account",
+  compact,
   disabled,
   allAccounts,
 }: Readonly<AccountSwitcherProps>) {
@@ -45,14 +47,19 @@ export function AccountSwitcher({
         <Button
           type="button"
           variant="outline"
-          className="h-11 w-full min-w-0 justify-between gap-2 px-2.5 sm:w-64 md:h-10"
+          className={cn(
+            "h-11 w-full min-w-0 justify-between gap-2 px-2.5",
+            compact ? "md:h-9" : "sm:w-64 md:h-10"
+          )}
           aria-label={ariaLabel}
           disabled={disabled}
         >
-          <AccountMark
-            institution={selectedAccount?.institution}
-            credit={selectedAccount?.accountType === "credit"}
-          />
+          {!compact && (
+            <AccountMark
+              institution={selectedAccount?.institution}
+              credit={selectedAccount?.accountType === "credit"}
+            />
+          )}
           <span className="min-w-0 flex-1 truncate text-left font-medium">
             {allSelected
               ? allAccounts.label

@@ -13,6 +13,7 @@ import type { Id } from "@convex/_generated/dataModel";
 import type { PlannerData } from "../use-planner";
 import type { FinancialAccount, Frequency, PaymentValues } from "../types";
 import { FREQUENCIES } from "../recurrence";
+import type { SchedulePurpose } from "../schedule-purpose";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DatePicker } from "@/components/ui/date-picker";
@@ -25,23 +26,24 @@ export function ScheduleEditor({
   month,
   accounts,
   item,
-  subscription = false,
-  expenseOnly = false,
-  allowedKinds,
+  defaultPurpose,
   onClose,
 }: Readonly<{
   month: string;
   accounts: FinancialAccount[];
   item?: PlannerData["schedules"][number];
-  subscription?: boolean;
-  expenseOnly?: boolean;
-  allowedKinds?: readonly PaymentValues["kind"][];
+  defaultPurpose?: SchedulePurpose;
   onClose: () => void;
 }>) {
   const [value, setValue] = useState<PaymentValues>(() => ({
     ...emptyPayment(month),
-    kind: allowedKinds?.[0] ?? "expense",
-    isSubscription: subscription,
+    kind:
+      defaultPurpose === "savingsContribution"
+        ? "savings"
+        : defaultPurpose === "income" || defaultPurpose === "transfer"
+          ? defaultPurpose
+          : "expense",
+    isSubscription: defaultPurpose === "subscription",
     ...item,
     dueDate: item?.startDate ?? `${month}-01`,
   }));
@@ -109,8 +111,6 @@ export function ScheduleEditor({
             onAmountChange={setAmount}
             accounts={accounts}
             schedule
-            lockedKind={subscription || expenseOnly}
-            allowedKinds={allowedKinds}
           />
           <Field label="Repeats">
             <Select

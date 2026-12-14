@@ -7,13 +7,17 @@ import { localToday } from "../../formatting";
 import { MONEY_PATH, monthLink } from "../../routes";
 import { ALL_ACCOUNTS, activityAccountKey } from "../activity-canvas-account";
 import { HOUSEHOLD_CATEGORY } from "../activity";
+import { builtInCanvasGroupType } from "../activity-group-types";
+import type { ActivityCanvasView } from "../activity-projection";
 import type {
   ActivityCanvasData,
   ActivityData,
   ActivityFilter,
 } from "../activity-data";
 import { deriveActivityWorkspace } from "../activity-workspace-data";
-import type { FinancialAccount, Payment } from "../types";
+import { monthlyForecast } from "../monthly-forecast";
+import type { FinancialAccount } from "../types";
+import type { PlannerData } from "../use-planner";
 import { ActivityCanvas } from "./activity-canvas";
 import {
   reviewList,
@@ -30,8 +34,7 @@ export function ActivityWorkspace({
   month,
   onMonthChange,
   data,
-  accounts,
-  plans,
+  planner,
   frame,
   account,
   openExpenses,
@@ -41,8 +44,7 @@ export function ActivityWorkspace({
   month: string;
   onMonthChange: (month: string) => void;
   data: ActivityData;
-  accounts: FinancialAccount[];
-  plans: Payment[];
+  planner: PlannerData;
   frame?: CanvasFrameState;
   account?: FinancialAccount;
   openExpenses: boolean;
@@ -61,7 +63,16 @@ export function ActivityWorkspace({
     id: string;
     accountId?: string;
   }>();
+  const { accounts, entries: plans } = planner;
   const accountId = account?.id;
+  const [canvasSelection, setCanvasSelection] = useState<{
+    accountId?: string;
+    view: ActivityCanvasView;
+  }>(() => ({ accountId, view: openExpenses ? "expenses" : "overview" }));
+  const selectCanvasView = useCallback(
+    (view: ActivityCanvasView) => setCanvasSelection({ accountId, view }),
+    [accountId]
+  );
   const hasAccounts = accounts.length > 0;
   const requests = useMemo(() => {
     const queries: Parameters<typeof useQueries>[0] = {};
@@ -87,7 +98,14 @@ export function ActivityWorkspace({
       : null;
   const show = useCallback(
     (next: ActivityPanel | null) => {
-      const origin = document.activeElement;
+      const activeElement = document.activeElement;
+      // A menu item unmounts when it opens a drawer. Return to its trigger.
+      const triggerId = activeElement
+        ?.closest('[role="menu"]')
+        ?.getAttribute("aria-labelledby");
+      const origin =
+        (triggerId ? document.getElementById(triggerId) : null) ??
+        activeElement;
       setSelection((current) => {
         const sameScope =
           current?.month === month && current.accountId === accountId;
@@ -110,6 +128,34 @@ export function ActivityWorkspace({
     () => deriveActivityWorkspace(data, accounts, plans, account, canvas),
     [data, accounts, plans, account, canvas]
   );
+  const forecast = useMemo(
+    () =>
+      !accountId && hasAccounts
+        ? monthlyForecast({
+            month,
+            today,
+            entries: data.entries,
+            payments: plans,
+            paid: planner.forecastPaid,
+            accounts,
+            accountId: null,
+            carryIn: planner.carryInCents,
+            openingBalances: planner.review?.openingBalances,
+          })
+        : undefined,
+    [
+      accountId,
+      hasAccounts,
+      month,
+      today,
+      data.entries,
+      plans,
+      planner.forecastPaid,
+      accounts,
+      planner.carryInCents,
+      planner.review?.openingBalances,
+    ]
+  );
   const canLog = accounts.length > 0 && month <= today.slice(0, 7);
   const log = useCallback(
     (draft: ActivityDraft, back?: ActivityListPanel) => {
@@ -130,7 +176,18 @@ export function ActivityWorkspace({
     (account
       ? account.kind !== "credit"
       : accounts.some((row) => row.kind !== "credit"));
-  const canEditCanvas = canvas !== undefined;
+  const builtInView = builtInCanvasGroupType(canvasSelection.view);
+  const currentView =
+    canvasSelection.accountId === accountId ||
+    (builtInView && (builtInView !== "savings" || account?.kind !== "credit"))
+      ? canvasSelection.view
+      : "overview";
+  const mappingStatus =
+    hasAccounts && !canvas
+      ? canvasResult instanceof Error
+        ? "Saved expense cards could not load. Refresh to try again."
+        : "Loading expense cards…"
+      : undefined;
 
   // Opening the drawer must not commit a new React Flow tree behind its slide.
   const canvasElement = useMemo(() => {
@@ -144,7 +201,8 @@ export function ActivityWorkspace({
         month={month}
         onMonthChange={onMonthChange}
         account={account}
-        openExpenses={openExpenses}
+        view={currentView}
+        onViewChange={selectCanvasView}
         accountControl={accountControl}
         hasAccounts={hasAccounts}
         workspace={workspace}
@@ -153,27 +211,28 @@ export function ActivityWorkspace({
         onLogBill={
           canLog ? () => log({ category: HOUSEHOLD_CATEGORY }) : undefined
         }
-        onAddIncome={canLogIncome ? () => log({ kind: "income" }) : undefined}
         onAddGroup={
-          canEditCanvas ? () => show({ kind: "canvas-group" }) : undefined
-        }
-        onAddItem={
-          canEditCanvas
-            ? (groupId, groupName) =>
-                show({
-                  kind: "canvas-item",
-                  groupId,
-                  groupName,
-                  accountId: workspace.canvasGroups.get(groupId)?.accountId,
-                })
+          currentView === "overview" && hasAccounts
+            ? () => show({ kind: "canvas-group" })
             : undefined
         }
+        onAddItem={
+          hasAccounts
+            ? (groupId) => show({ kind: "canvas-item", groupId })
+            : undefined
+        }
+        mappingStatus={mappingStatus}
         summary={
           <ActivitySummary
             workspace={workspace}
             account={account}
             canLog={canLog}
+            canLogIncome={canLogIncome}
             hasAccounts={hasAccounts}
+            forecast={forecast}
+            onCashCheck={(view) =>
+              show({ kind: "list", view, cashCheck: true })
+            }
             onLogExpense={() => log({ kind: "expense" })}
             onLogIncome={() => log({ kind: "income" })}
             onLogSavings={() => log({ kind: "savings" })}
@@ -193,14 +252,16 @@ export function ActivityWorkspace({
     month,
     onMonthChange,
     account,
-    openExpenses,
+    currentView,
+    selectCanvasView,
     accountControl,
     hasAccounts,
     workspace,
+    forecast,
     revealNode,
     canLog,
     canLogIncome,
-    canEditCanvas,
+    mappingStatus,
     show,
     log,
     accountId,
@@ -215,12 +276,15 @@ export function ActivityWorkspace({
         data={data}
         accounts={accounts}
         workspace={workspace}
+        planner={planner}
+        forecast={forecast}
         accountId={accountId}
         canLog={canLog}
         accountDetailsLink={accountDetailsLink}
         onAccountCreated={onAccountCreated}
-        onCanvasNodeCreated={(id) => {
+        onCanvasNodeCreated={({ id, groupId }) => {
           setCreatedNode({ id, accountId });
+          if (groupId) selectCanvasView(groupId);
           show(null);
         }}
         onShow={show}

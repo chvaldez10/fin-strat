@@ -130,6 +130,16 @@ export function deriveActivityWorkspace(
 ) {
   const accountId = account?.id;
   const plansById = new Map(plans.map((plan) => [plan._id, plan]));
+  const billsBySeries = new Map<string, SavedCanvasItem>();
+  for (const item of canvas?.items ?? []) {
+    if (item.seriesId) billsBySeries.set(item.seriesId, item);
+  }
+  function scheduledBill(plan?: Payment) {
+    if (!plan?.seriesId || plan.kind !== "expense" || plan.isSubscription)
+      return;
+    const bill = billsBySeries.get(plan.seriesId);
+    return bill?.accountId === plan.accountId ? bill : undefined;
+  }
   const entries = accountId
     ? data.entries.filter(
         (entry) =>
@@ -145,10 +155,12 @@ export function deriveActivityWorkspace(
       )
         return entry;
       const plan = entry.planId ? plansById.get(entry.planId) : undefined;
-      const categoryId = suggestedExpenseCategory(
-        plan?.name ?? entry.description,
-        plan?.isSubscription
-      );
+      const categoryId = scheduledBill(plan)
+        ? HOUSEHOLD_CATEGORY.id
+        : suggestedExpenseCategory(
+            plan?.name ?? entry.description,
+            plan?.isSubscription
+          );
       return categoryId ? { ...entry, categoryId } : entry;
     }),
     pending: accountId
@@ -158,22 +170,15 @@ export function deriveActivityWorkspace(
   const recordedPlanIds = new Set<string | null>(
     data.entries.map((entry) => entry.planId)
   );
-  const scheduled = plans.filter(
-    (plan) =>
-      plan.status === "pending" &&
-      !recordedPlanIds.has(plan._id) &&
-      (!accountId ||
-        plan.accountId === accountId ||
-        plan.counterpartyId === accountId)
+  const allScheduled = plans.filter(
+    (plan) => plan.status === "pending" && !recordedPlanIds.has(plan._id)
   );
-  const scheduledExpenses = new Map<string | null, Payment[]>();
-  for (const plan of scheduled) {
-    if (plan.kind !== "expense") continue;
-    const categoryId = suggestedExpenseCategory(plan.name, plan.isSubscription);
-    const group = scheduledExpenses.get(categoryId);
-    if (group) group.push(plan);
-    else scheduledExpenses.set(categoryId, [plan]);
-  }
+  const scheduled = accountId
+    ? allScheduled.filter(
+        (plan) =>
+          plan.accountId === accountId || plan.counterpartyId === accountId
+      )
+    : allScheduled;
 
   const totals = summarizeActivity(
     activity.entries,
@@ -221,9 +226,9 @@ export function deriveActivityWorkspace(
     if (!itemId && entry.categoryId === HOUSEHOLD_CATEGORY.id) {
       const plan = entry.planId ? plansById.get(entry.planId) : undefined;
       const description = plan?.name ?? entry.description;
-      itemId = householdItemsByName.get(
-        householdKey(entry.accountId, description)
-      );
+      itemId =
+        scheduledBill(plan)?.id ??
+        householdItemsByName.get(householdKey(entry.accountId, description));
     }
     const group = itemId ? canvasItems.get(itemId) : undefined;
     if (!group) return true;
@@ -252,8 +257,24 @@ export function deriveActivityWorkspace(
     categoryEntries === canvasEntries
       ? implicitTotals.buckets
       : summarizeActivity(categoryEntries, data.categories, {}, null).buckets;
+  const scheduledExpenses = new Map<string | null, Payment[]>();
+  for (const plan of scheduled) {
+    if (plan.kind !== "expense") continue;
+    const bill = scheduledBill(plan);
+    if (bill) {
+      canvasItems.get(bill.id)?.scheduled.push(plan);
+      if (bill.groupId !== "household") continue;
+    }
+    const categoryId = bill
+      ? HOUSEHOLD_CATEGORY.id
+      : suggestedExpenseCategory(plan.name, plan.isSubscription);
+    const group = scheduledExpenses.get(categoryId);
+    if (group) group.push(plan);
+    else scheduledExpenses.set(categoryId, [plan]);
+  }
   const householdScheduled = scheduledExpenses.get(HOUSEHOLD_CATEGORY.id) ?? [];
   const implicitHouseholdScheduled = householdScheduled.filter((plan) => {
+    if (scheduledBill(plan)) return false;
     const id = householdItemsByName.get(
       householdKey(plan.accountId, plan.name)
     );
@@ -329,6 +350,7 @@ export function deriveActivityWorkspace(
   return {
     activity,
     scheduled,
+    allScheduled,
     scheduledExpenses,
     totals,
     canvasEntries,
@@ -337,6 +359,7 @@ export function deriveActivityWorkspace(
     implicitTotals,
     canvasGroups,
     canvasItems,
+    scheduledBill,
     itemsByGroup,
     groupAmounts,
     incomeSources,
@@ -398,7 +421,8 @@ export function activityListRecords(
   if (filter?.canvasGroupId) {
     const id = filter.canvasGroupId;
     const group = workspace.canvasGroups.get(id);
-    const records = (workspace.itemsByGroup.get(id) ?? []).flatMap(
+    const items = workspace.itemsByGroup.get(id) ?? [];
+    const records = items.flatMap(
       (itemId) => workspace.canvasItems.get(itemId)?.records ?? []
     );
     const type = builtInCanvasGroupType(id);
@@ -419,7 +443,9 @@ export function activityListRecords(
           ? expenses.scheduled
           : id === "household"
             ? household.scheduled
-            : [],
+            : items.flatMap(
+                (itemId) => workspace.canvasItems.get(itemId)?.scheduled ?? []
+              ),
       title: group?.name,
     };
   }

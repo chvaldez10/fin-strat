@@ -28,7 +28,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { formatMoney } from "../../calculations";
 import { addMonths } from "../../months";
-import { usePlanner, type PlannerData } from "../use-planner";
+import { usePlanner } from "../use-planner";
 import { MONEY_PATH, monthLink } from "../../routes";
 import { plannerTotals } from "../totals";
 import type { Payment } from "../types";
@@ -37,10 +37,9 @@ import { PlannerShell, PlannerLoading } from "./planner-shell";
 import { PaymentList } from "./payment-list";
 import { paymentAmount, displayDate } from "../../formatting";
 import { PaymentEditor } from "./payment-editor";
-import { ScheduleEditor } from "./schedule-editor";
 import { MonthReviewEditor } from "./month-review-editor";
-import { RecurringList } from "./recurring-list";
 import { MonthlySalarySummary } from "./monthly-salary-summary";
+import { MonthlyForecast } from "./monthly-forecast";
 
 const YearView = dynamic(
   () => import("./year-view").then((module) => module.YearView),
@@ -48,16 +47,7 @@ const YearView = dynamic(
     loading: () => <p>Loading year view…</p>,
   }
 );
-type Editor =
-  | { type: "payment"; item?: Payment }
-  | {
-      type: "schedule";
-      item?: PlannerData["schedules"][number];
-    }
-  | { type: "review" }
-  | null;
-const monthlyScheduleKinds = ["income", "savings", "transfer"] as const;
-
+type Editor = { type: "payment"; item?: Payment } | { type: "review" } | null;
 export function MonthlyPlannerPage() {
   const planner = usePlanner();
   const { data, month } = planner;
@@ -79,7 +69,7 @@ export function MonthlyPlannerPage() {
   return (
     <PlannerShell
       title="Monthly plan"
-      description="Review scheduled income and payments for the selected month."
+      description="See when money comes in, what is due, and how much cash is projected to remain."
       actions={
         <>
           <Button
@@ -103,6 +93,11 @@ export function MonthlyPlannerPage() {
               <DropdownMenuItem asChild>
                 <Link href={monthLink(`${MONEY_PATH}/upcoming`, month)}>
                   Open scheduled canvas
+                </Link>
+              </DropdownMenuItem>
+              <DropdownMenuItem asChild>
+                <Link href={monthLink(MONEY_PATH + "/recurring", month)}>
+                  Manage recurring schedules
                 </Link>
               </DropdownMenuItem>
               <DropdownMenuSeparator />
@@ -155,7 +150,7 @@ export function MonthlyPlannerPage() {
               All accounts · CAD
             </span>
           </div>
-          <MonthlySalarySummary totals={totals} />
+          <MonthlyForecast key={month} month={month} data={data} />
           <section
             className="overflow-hidden rounded-xl border border-border bg-card"
             aria-label="Monthly payments"
@@ -189,6 +184,12 @@ export function MonthlyPlannerPage() {
             />
           </section>
           <div className="divide-y divide-border border-y border-border">
+            <details>
+              <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring">
+                Salary allocation
+              </summary>
+              <MonthlySalarySummary totals={totals} />
+            </details>
             <details className="group">
               <summary className="flex min-h-14 cursor-pointer list-none items-center justify-between gap-3 py-3 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
                 <span>
@@ -226,30 +227,6 @@ export function MonthlyPlannerPage() {
             </details>
             <details className="group">
               <summary className="flex min-h-14 cursor-pointer list-none items-center justify-between gap-3 py-3 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
-                Salary, savings & transfer schedules
-                <ChevronDown
-                  className="size-4 text-muted-foreground group-open:rotate-180"
-                  aria-hidden="true"
-                />
-              </summary>
-              <div className="space-y-3 pb-4">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setEditor({ type: "schedule" })}
-                >
-                  <Plus aria-hidden="true" /> Add schedule
-                </Button>
-                <RecurringList
-                  items={data.schedules.filter((item) =>
-                    monthlyScheduleKinds.some((kind) => kind === item.kind)
-                  )}
-                  onEdit={(item) => setEditor({ type: "schedule", item })}
-                />
-              </div>
-            </details>
-            <details className="group">
-              <summary className="flex min-h-14 cursor-pointer list-none items-center justify-between gap-3 py-3 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
                 Coming next month
                 <ChevronDown
                   className="size-4 text-muted-foreground group-open:rotate-180"
@@ -281,24 +258,11 @@ export function MonthlyPlannerPage() {
             </details>
           </div>
           {showYear && <YearView year={Number(month.slice(0, 4))} />}
-          <p className="text-xs text-muted-foreground">
-            Planned amounts, not a live bank balance. Credit-card charges count
-            through their card repayments.
-          </p>
           {editor?.type === "payment" && (
             <PaymentEditor
               month={month}
               accounts={data.accounts}
               item={editor.item}
-              onClose={close}
-            />
-          )}
-          {editor?.type === "schedule" && (
-            <ScheduleEditor
-              month={month}
-              accounts={data.accounts}
-              item={editor.item}
-              allowedKinds={monthlyScheduleKinds}
               onClose={close}
             />
           )}

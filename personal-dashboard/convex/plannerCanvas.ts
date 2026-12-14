@@ -1,7 +1,11 @@
 import { ConvexError, v } from "convex/values";
 import { mutation, query } from "./_generated/server";
 import { requireUser } from "./permissions";
-import { accountsFor } from "./lib/planner";
+import {
+  canvasAccountKey,
+  plannerCanvasAccount,
+  plannerCanvasArgs,
+} from "./lib/planner";
 import { ownedDocument } from "./lib/moneyFlowAccess";
 import { assertWorkspaceLease } from "./lib/workspaceLease";
 
@@ -16,39 +20,36 @@ const layoutKey = (accountId: string, scope?: "activity") =>
 export const get = query({
   args: { accountId: v.string(), scope: layoutScope },
   handler: async (ctx, args) => {
-    const user = await requireUser(ctx),
-      account = (await accountsFor(ctx, user._id)).find(
-        (item) => item.legacyAccountId === args.accountId
-      );
+    const user = await requireUser(ctx);
+    const account = await plannerCanvasAccount(ctx, user._id, args.accountId);
+    if (!account) return null;
+    const key = layoutKey(canvasAccountKey(account), args.scope);
     const layout = await ctx.db
       .query("moneyPlannerLayouts")
       .withIndex("by_ownerId_and_accountId", (q) =>
-        q
-          .eq("ownerId", user._id)
-          .eq("accountId", layoutKey(args.accountId, args.scope))
+        q.eq("ownerId", user._id).eq("accountId", key)
       )
       .unique();
-    return account ? { account, layout } : null;
+    return { account, layout };
   },
 });
 export const saveLayout = mutation({
   args: {
-    documentId: v.id("moneyFlowDocuments"),
-    accountId: v.string(),
+    ...plannerCanvasArgs,
     sessionId: v.string(),
     scope: layoutScope,
     expectedRevision: v.number(),
     values: layoutValues,
   },
   handler: async (ctx, args) => {
-    const document = await ownedDocument(ctx, args.documentId);
-    await assertWorkspaceLease(ctx, document, args.accountId, args.sessionId);
-    if (
-      !(await accountsFor(ctx, document.ownerId)).some(
-        (a) => a.legacyAccountId === args.accountId
-      )
-    )
-      throw new ConvexError("Account canvas unavailable.");
+    const ownerId = args.documentId
+      ? (await ownedDocument(ctx, args.documentId)).ownerId
+      : (await requireUser(ctx))._id;
+    const account = await plannerCanvasAccount(ctx, ownerId, args.accountId);
+    if (!account) throw new ConvexError("Account canvas unavailable.");
+    const accountKey = canvasAccountKey(account);
+    await assertWorkspaceLease(ctx, ownerId, accountKey, args.sessionId);
+    const key = layoutKey(accountKey, args.scope);
     const values = args.values;
     if (
       Object.keys(values.positions).length > 1000 ||
@@ -71,9 +72,7 @@ export const saveLayout = mutation({
     const current = await ctx.db
       .query("moneyPlannerLayouts")
       .withIndex("by_ownerId_and_accountId", (q) =>
-        q
-          .eq("ownerId", document.ownerId)
-          .eq("accountId", layoutKey(args.accountId, args.scope))
+        q.eq("ownerId", ownerId).eq("accountId", key)
       )
       .unique();
     if (current && current.revision !== args.expectedRevision)
@@ -91,8 +90,8 @@ export const saveLayout = mutation({
     if (current) await ctx.db.patch(current._id, { ...values, revision });
     else
       await ctx.db.insert("moneyPlannerLayouts", {
-        ownerId: document.ownerId,
-        accountId: layoutKey(args.accountId, args.scope),
+        ownerId,
+        accountId: key,
         ...values,
         revision,
       });

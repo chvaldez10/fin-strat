@@ -67,19 +67,17 @@ export function AccountDetailsPage({
                   : "Imported opening balance; not yet confirmed."}
               </p>
             </div>
-            {account.legacyAccountId && (
+            {account.kind !== "credit" && (
               <div className="flex flex-wrap gap-2">
                 <Button variant="outline" asChild>
-                  <Link
-                    href={monthLink(MONEY_PATH, month, account.legacyAccountId)}
-                  >
+                  <Link href={monthLink(MONEY_PATH, month, account.id)}>
                     Open workspace
                   </Link>
                 </Button>
                 <Button variant="ghost" asChild>
                   <Link
                     href={monthLink(
-                      `${MONEY_PATH}/${encodeURIComponent(account.legacyAccountId)}`,
+                      `${MONEY_PATH}/${encodeURIComponent(account.id)}`,
                       month
                     )}
                   >

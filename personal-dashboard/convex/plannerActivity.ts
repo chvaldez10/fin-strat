@@ -1,5 +1,11 @@
 import { ConvexError, v } from "convex/values";
-import { mutation, query, type MutationCtx } from "./_generated/server";
+import {
+  internalMutation,
+  mutation,
+  query,
+  type MutationCtx,
+} from "./_generated/server";
+import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { requireUser } from "./permissions";
 import {
@@ -11,12 +17,13 @@ import {
 } from "./activitySchema";
 import {
   activityForPayment,
-  bounded,
   canvasWriteSession,
   checkCanvasWrite,
   checkDate,
   checkMoney,
   checkMonth,
+  currentSeriesFor,
+  monthFor,
 } from "./lib/planner";
 import {
   activityCategories,
@@ -30,20 +37,35 @@ import {
   MAX_ACTIVITY_ROWS,
   ownedActivity,
   pendingImport,
+  projectEntryCategory,
   requireActivityCanvasAccount,
-  requireActivityGroupType,
+  requireActivityGroup,
   validateActivity,
   validateStatementValues,
 } from "./lib/activity";
 import {
   DEFAULT_CATEGORIES,
+  householdBillName,
   matchesScheduledActivity,
   matchesStatement,
 } from "../src/features/money-flow/planner/activity";
 import { canvasGroupTypes } from "../src/features/money-flow/planner/activity-group-types";
 
-const MAX_CANVAS_GROUPS = 500;
-const MAX_CANVAS_ITEMS = 2000;
+import {
+  MAX_CANVAS_GROUPS,
+  MAX_CANVAS_ITEMS,
+  canvasCategories,
+  categoryTreeReady,
+  legacyCanvasCategories,
+  legacyCanvasGroups,
+  legacyCanvasItems,
+  migrateCanvasCategories,
+} from "./lib/canvasCategories";
+
+export const migrateCategories = internalMutation({
+  args: { ownerId: v.id("users") },
+  handler: (ctx, { ownerId }) => migrateCanvasCategories(ctx, ownerId),
+});
 
 function canvasName(input: string) {
   const name = input.trim().replace(/\s+/g, " ");
@@ -57,45 +79,67 @@ export const getCanvas = query({
   handler: async (ctx, { accountId }) => {
     const user = await requireUser(ctx);
     if (accountId) await requireActivityCanvasAccount(ctx, user._id, accountId);
-    const [groups, items] = await Promise.all([
-      bounded(
-        ctx.db
-          .query("moneyActivityGroups")
-          .withIndex("by_ownerId_and_accountId_and_nameKey", (q) =>
-            accountId
-              ? q.eq("ownerId", user._id).eq("accountId", accountId)
-              : q.eq("ownerId", user._id)
-          )
-          .take(MAX_CANVAS_GROUPS + 1),
-        MAX_CANVAS_GROUPS,
-        "canvas groups"
-      ),
-      bounded(
-        ctx.db
-          .query("moneyActivityGroupItems")
-          .withIndex("by_ownerId_and_accountId_and_groupId_and_nameKey", (q) =>
-            accountId
-              ? q.eq("ownerId", user._id).eq("accountId", accountId)
-              : q.eq("ownerId", user._id)
-          )
-          .take(MAX_CANVAS_ITEMS + 1),
-        MAX_CANVAS_ITEMS,
-        "canvas items"
-      ),
+    const [categories, ready] = await Promise.all([
+      canvasCategories(ctx, user._id, accountId),
+      categoryTreeReady(ctx, user._id),
     ]);
+    const legacy = ready
+      ? null
+      : await legacyCanvasCategories(ctx, user._id, accountId);
+    const aliases = new Map<string, string>();
+    for (const category of categories)
+      if (category.legacyCanvasId)
+        aliases.set(category._id, category.legacyCanvasId);
+    const projected = new Set(aliases.values());
+
     return {
-      groups: groups.map(({ _id, accountId, name, type }) => ({
-        id: _id,
-        accountId,
-        name,
-        type,
-      })),
-      items: items.map(({ _id, accountId, groupId, name }) => ({
-        id: _id,
-        accountId,
-        groupId,
-        name,
-      })),
+      groups: [
+        ...(legacy?.groups ?? [])
+          .filter((row) => !projected.has(row._id))
+          .map(({ _id, accountId, name, type }) => ({
+            id: _id,
+            accountId,
+            name,
+            type,
+          })),
+        ...categories.flatMap(
+          ({ _id, accountId, name, parentId, canvasType }) =>
+            accountId && !parentId && canvasType
+              ? [
+                  {
+                    id: aliases.get(_id) ?? _id,
+                    accountId,
+                    name,
+                    type: canvasType,
+                  },
+                ]
+              : []
+        ),
+      ],
+      items: [
+        ...(legacy?.items ?? [])
+          .filter((row) => !projected.has(row._id))
+          .map(({ _id, accountId, groupId, name }) => ({
+            id: _id,
+            accountId,
+            groupId,
+            name,
+            seriesId: null,
+          })),
+        ...categories.flatMap(({ _id, accountId, name, parentId, seriesId }) =>
+          accountId && parentId
+            ? [
+                {
+                  id: aliases.get(_id) ?? _id,
+                  accountId,
+                  name,
+                  groupId: aliases.get(parentId) ?? parentId,
+                  seriesId: seriesId ?? null,
+                },
+              ]
+            : []
+        ),
+      ],
     };
   },
 });
@@ -109,7 +153,7 @@ export const addCanvasGroup = mutation({
   },
   handler: async (ctx, { accountId, name: input, type, canvas }) => {
     const user = await requireUser(ctx);
-    await checkCanvasWrite(ctx, canvas);
+    await checkCanvasWrite(ctx, canvas, user._id);
     const account = await requireActivityCanvasAccount(
       ctx,
       user._id,
@@ -126,36 +170,63 @@ export const addCanvasGroup = mutation({
       throw new ConvexError(
         "Choose a different name from the built-in groups."
       );
-    const existing = await ctx.db
-      .query("moneyActivityGroups")
-      .withIndex("by_ownerId_and_accountId_and_nameKey", (q) =>
+    const category = await ctx.db
+      .query("moneyActivityCategories")
+      .withIndex("by_ownerId_and_accountId_and_parentId_and_nameKey", (q) =>
         q
           .eq("ownerId", user._id)
           .eq("accountId", accountId)
+          .eq("parentId", undefined)
           .eq("nameKey", nameKey)
       )
       .unique();
+    if (category?.canvasType === type)
+      return category.legacyCanvasId ?? category._id;
+    if (category)
+      throw new ConvexError(
+        "A group with this name already exists on the account."
+      );
+
+    const [categories, ready] = await Promise.all([
+      canvasCategories(ctx, user._id),
+      categoryTreeReady(ctx, user._id),
+    ]);
+    const legacy = ready ? [] : await legacyCanvasGroups(ctx, user._id);
+    const aliases = new Set(categories.map((row) => row.legacyCanvasId));
+    const existing = legacy.find(
+      (group) => group.accountId === accountId && group.nameKey === nameKey
+    );
     if (existing?.type === type) return existing._id;
     if (existing)
       throw new ConvexError(
         "A group with this name already exists on the account."
       );
-    const groups = await ctx.db
-      .query("moneyActivityGroups")
-      .withIndex("by_ownerId_and_accountId_and_nameKey", (q) =>
-        q.eq("ownerId", user._id)
-      )
-      .take(MAX_CANVAS_GROUPS);
-    if (groups.length >= MAX_CANVAS_GROUPS)
+    if (
+      categories.filter((row) => !row.parentId).length +
+        legacy.filter((row) => !aliases.has(row._id)).length >=
+      MAX_CANVAS_GROUPS
+    )
       throw new ConvexError("You have reached the canvas group limit.");
-    return ctx.db.insert("moneyActivityGroups", {
+    return ctx.db.insert("moneyActivityCategories", {
       ownerId: user._id,
       accountId,
       name,
       nameKey,
-      type,
+      kind: canvasGroupTypes[type].kind,
+      canvasType: type,
     });
   },
+});
+
+const billPayment = v.object({
+  amountCents: v.number(),
+  frequency: v.union(
+    v.literal("once"),
+    v.literal("fortnightly"),
+    v.literal("monthly")
+  ),
+  startDate: v.string(),
+  month: v.string(),
 });
 
 export const addCanvasItem = mutation({
@@ -164,16 +235,20 @@ export const addCanvasItem = mutation({
     groupId: canvasGroupId,
     name: v.string(),
     canvas: canvasWriteSession,
+    payment: v.optional(billPayment),
   },
-  handler: async (ctx, { accountId, groupId, name: input, canvas }) => {
+  handler: async (
+    ctx,
+    { accountId, groupId, name: input, canvas, payment }
+  ): Promise<string> => {
     const user = await requireUser(ctx);
-    await checkCanvasWrite(ctx, canvas);
+    await checkCanvasWrite(ctx, canvas, user._id);
     const account = await requireActivityCanvasAccount(
       ctx,
       user._id,
       accountId
     );
-    const type = await requireActivityGroupType(
+    const { type, parentId, canvasId } = await requireActivityGroup(
       ctx,
       user._id,
       accountId,
@@ -181,33 +256,148 @@ export const addCanvasItem = mutation({
     );
     if (account.kind === "credit" && type === "savings")
       throw new ConvexError("Choose a bank account for a savings item.");
+    if (payment && type !== "household")
+      throw new ConvexError("Choose a household bill to plan a payment.");
     const { name, nameKey } = canvasName(input);
-    const existing = await ctx.db
-      .query("moneyActivityGroupItems")
-      .withIndex("by_ownerId_and_accountId_and_groupId_and_nameKey", (q) =>
+    const category = await ctx.db
+      .query("moneyActivityCategories")
+      .withIndex("by_ownerId_and_accountId_and_parentId_and_nameKey", (q) =>
         q
           .eq("ownerId", user._id)
           .eq("accountId", accountId)
-          .eq("groupId", groupId)
+          .eq("parentId", parentId)
           .eq("nameKey", nameKey)
       )
       .unique();
-    if (existing) return existing._id;
-    const items = await ctx.db
-      .query("moneyActivityGroupItems")
-      .withIndex("by_ownerId_and_accountId_and_groupId_and_nameKey", (q) =>
-        q.eq("ownerId", user._id)
+    if (category && !payment) return category.legacyCanvasId ?? category._id;
+
+    let id = category?._id;
+    let alias = category?.legacyCanvasId;
+    if (!id) {
+      const [categories, ready] = await Promise.all([
+        canvasCategories(ctx, user._id),
+        categoryTreeReady(ctx, user._id),
+      ]);
+      const legacy = ready ? [] : await legacyCanvasItems(ctx, user._id);
+      const aliases = new Set(categories.map((row) => row.legacyCanvasId));
+      const existing = legacy.find(
+        (item) =>
+          item.accountId === accountId &&
+          item.groupId === canvasId &&
+          item.nameKey === nameKey
+      );
+      if (existing && !payment) return existing._id;
+      if (
+        !existing &&
+        categories.filter((row) => row.parentId).length +
+          legacy.filter((row) => !aliases.has(row._id)).length >=
+          MAX_CANVAS_ITEMS
       )
-      .take(MAX_CANVAS_ITEMS);
-    if (items.length >= MAX_CANVAS_ITEMS)
-      throw new ConvexError("You have reached the canvas item limit.");
-    return ctx.db.insert("moneyActivityGroupItems", {
-      ownerId: user._id,
-      accountId,
-      groupId,
-      name,
-      nameKey,
-    });
+        throw new ConvexError("You have reached the canvas item limit.");
+      alias = existing?._id;
+      id = await ctx.db.insert("moneyActivityCategories", {
+        ownerId: user._id,
+        accountId,
+        parentId,
+        name,
+        nameKey,
+        kind: canvasGroupTypes[type].kind,
+        canvasType: type,
+        legacyCanvasId: alias,
+      });
+    }
+    if (payment) {
+      const { amountCents, frequency, startDate, month } = payment;
+      checkMoney(amountCents);
+      if (amountCents === 0)
+        throw new ConvexError("Enter a payment amount greater than zero.");
+      checkDate(startDate);
+      checkMonth(month);
+
+      const [schedules, items] = await Promise.all([
+        currentSeriesFor(ctx, user._id),
+        canvasCategories(ctx, user._id),
+      ]);
+      const attached = new Set(
+        items.filter((item) => item._id !== id).map((item) => item.seriesId)
+      );
+      const eligible = schedules.filter(
+        (schedule) =>
+          schedule.accountId === accountId &&
+          schedule.kind === "expense" &&
+          !schedule.isSubscription &&
+          schedule.status !== "cancelled"
+      );
+      const exact = eligible.filter(
+        (schedule) =>
+          schedule.name.trim().replace(/\s+/g, " ").toLowerCase() === nameKey
+      );
+      const householdName = householdBillName(name);
+      const matches = category?.seriesId
+        ? schedules.filter(
+            (schedule) => schedule.seriesId === category.seriesId
+          )
+        : exact.length || !householdName
+          ? exact
+          : eligible.filter(
+              (schedule) =>
+                !attached.has(schedule.seriesId) &&
+                householdBillName(schedule.name) === householdName
+            );
+      const existing = matches[0];
+      if (existing) {
+        if (attached.has(existing.seriesId))
+          throw new ConvexError(
+            "This payment schedule is already attached to another bill card."
+          );
+        if (
+          matches.length !== 1 ||
+          existing.accountId !== accountId ||
+          existing.kind !== "expense" ||
+          existing.isSubscription ||
+          existing.status !== "active" ||
+          existing.amountCents !== amountCents ||
+          existing.frequency !== frequency ||
+          existing.startDate !== startDate
+        )
+          throw new ConvexError(
+            "A payment schedule already exists for this bill. Edit it in Recurring."
+          );
+        if (category?.seriesId !== existing.seriesId)
+          await ctx.db.patch(id, { seriesId: existing.seriesId });
+      } else {
+        const firstMonth = await monthFor(ctx, user._id, startDate.slice(0, 7));
+        if (firstMonth?.closed)
+          throw new ConvexError(
+            "Choose a first payment date in an open month, or reopen the month."
+          );
+        const scheduleId = await ctx.runMutation(api.plannerSchedules.save, {
+          id: null,
+          expectedRevision: 0,
+          month,
+          effectiveFrom: startDate,
+          values: {
+            name,
+            accountId,
+            amountCents,
+            frequency,
+            startDate,
+            kind: "expense",
+            isSubscription: false,
+            estimated: false,
+            counterpartyId: null,
+            notes: "",
+            endDate: null,
+            secondDay: null,
+            status: "active",
+          },
+        });
+        const schedule = await ctx.db.get(scheduleId);
+        if (!schedule) throw new Error("The payment schedule was not saved.");
+        await ctx.db.patch(id, { seriesId: schedule.seriesId });
+      }
+    }
+    return alias ?? id;
   },
 });
 
@@ -222,9 +412,34 @@ export const getMonth = query({
       activityImports(ctx, user._id, month),
       activityMonth(ctx, user._id, month),
     ]);
+    const reportIds = new Set<string>(
+      categories.map((category) => category.id)
+    );
+    const categoryIds = new Set(
+      entries.flatMap((entry) =>
+        entry.categoryId && !reportIds.has(entry.categoryId)
+          ? [entry.categoryId]
+          : []
+      )
+    );
+    const categoryById = new Map(
+      await Promise.all(
+        [...categoryIds].map(async (key) => {
+          const id = key
+            ? ctx.db.normalizeId("moneyActivityCategories", key)
+            : null;
+          return [key, id ? await ctx.db.get(id) : null] as const;
+        })
+      )
+    );
     return {
       categories,
-      entries,
+      entries: entries.map((entry) =>
+        projectEntryCategory(
+          entry,
+          entry.categoryId ? categoryById.get(entry.categoryId) : null
+        )
+      ),
       plan,
       pending: imports.filter((row) => row.status === "pending"),
       matches: imports
@@ -286,7 +501,7 @@ export const saveMonth = mutation({
   handler: async (ctx, { month, change, expectedRevision, canvas }) => {
     const user = await requireUser(ctx);
     checkMonth(month);
-    await checkCanvasWrite(ctx, canvas);
+    await checkCanvasWrite(ctx, canvas, user._id);
     const previous = await activityMonth(ctx, user._id, month);
     if ((previous?.revision ?? 0) !== expectedRevision)
       throw new ConvexError(
@@ -357,7 +572,7 @@ export const saveEntry = mutation({
     const user = await requireUser(ctx);
     const ownerId = user._id;
     checkMonth(args.month);
-    await checkCanvasWrite(ctx, args.canvas);
+    await checkCanvasWrite(ctx, args.canvas, user._id);
     if (!/^[a-f0-9-]{36}$/.test(args.requestId))
       throw new ConvexError("Reopen the editor before saving.");
     const old = args.id
@@ -365,14 +580,31 @@ export const saveEntry = mutation({
       : null;
     if (old && old.month !== args.month)
       throw new ConvexError("Open the transaction's month before editing.");
+    const oldCategoryId = old?.categoryId
+      ? ctx.db.normalizeId("moneyActivityCategories", old.categoryId)
+      : null;
+    const previous = old
+      ? projectEntryCategory(
+          old,
+          oldCategoryId ? await ctx.db.get(oldCategoryId) : null
+        )
+      : null;
     const values = {
       ...args.values,
-      ...(args.values.groupItemId === undefined && old?.groupItemId
-        ? { groupItemId: old.groupItemId }
+      ...(args.values.groupItemId === undefined && previous?.groupItemId
+        ? { groupItemId: previous.groupItemId }
         : {}),
       description: args.values.description.trim(),
     };
-    await validateActivity(ctx, ownerId, args.month, values);
+    const selectedCategory = await validateActivity(
+      ctx,
+      ownerId,
+      args.month,
+      values
+    );
+    const stored = selectedCategory
+      ? { ...values, categoryId: selectedCategory._id, groupItemId: undefined }
+      : values;
     if (!old) {
       const prior = await ctx.db
         .query("moneyActivityEntries")
@@ -381,10 +613,26 @@ export const saveEntry = mutation({
         )
         .unique();
       if (prior) {
+        // A retry can arrive after the category migration normalizes this row.
+        const priorCategoryId = prior.categoryId
+          ? ctx.db.normalizeId("moneyActivityCategories", prior.categoryId)
+          : null;
+        const comparable = projectEntryCategory(
+          prior,
+          priorCategoryId ? await ctx.db.get(priorCategoryId) : null
+        );
+        const submitted = selectedCategory
+          ? {
+              ...values,
+              groupItemId:
+                selectedCategory.legacyCanvasId ?? selectedCategory._id,
+            }
+          : values;
         if (
           prior.planId !== args.planId ||
-          Object.entries(values).some(
-            ([key, value]) => prior[key as keyof typeof values] !== value
+          Object.entries(submitted).some(
+            ([key, value]) =>
+              comparable[key as keyof typeof submitted] !== value
           )
         )
           throw new ConvexError(
@@ -393,20 +641,40 @@ export const saveEntry = mutation({
         return prior._id;
       }
     }
-    if (args.planId && args.planId !== old?.planId) {
+    const newPlanLink = args.planId !== old?.planId;
+    const itemId =
+      selectedCategory?.legacyCanvasId ??
+      selectedCategory?._id ??
+      values.groupItemId ??
+      null;
+    const changedItem = itemId !== (previous?.groupItemId ?? null);
+    if (args.planId && (newPlanLink || changedItem)) {
       const planned = await ctx.db.get(args.planId);
       if (
         !planned ||
         planned.ownerId !== ownerId ||
         planned.month !== args.month ||
-        planned.status !== "pending" ||
+        (newPlanLink && planned.status !== "pending") ||
         !matchesScheduledActivity(planned, values)
       )
         throw new ConvexError(
           "Choose a transaction matching this scheduled payment."
         );
-      const recorded = await activityForPayment(ctx, ownerId, args.planId);
-      if (recorded)
+      if (itemId) {
+        const billSeries = selectedCategory?.seriesId;
+        const wrongBill = billSeries
+          ? planned.seriesId !== billSeries
+          : planned.seriesId &&
+            planned.kind === "expense" &&
+            !planned.isSubscription &&
+            planned.accountId === values.accountId &&
+            (await canvasCategories(ctx, ownerId, values.accountId)).some(
+              (item) => item.parentId && item.seriesId === planned.seriesId
+            );
+        if (wrongBill)
+          throw new ConvexError("Choose a scheduled payment for this bill.");
+      }
+      if (newPlanLink && (await activityForPayment(ctx, ownerId, args.planId)))
         throw new ConvexError(
           "This scheduled payment already has a recorded transaction."
         );
@@ -429,7 +697,7 @@ export const saveEntry = mutation({
           "Keep the date, amount and accounts from the matched statement. Remove this entry to review its import again."
         );
       await ctx.db.patch(old._id, {
-        ...values,
+        ...stored,
         planId: args.planId,
         revision: old.revision + 1,
       });
@@ -440,7 +708,7 @@ export const saveEntry = mutation({
     if (rows.length >= MAX_ACTIVITY_ROWS)
       throw new ConvexError("This month has reached its transaction limit.");
     const id = await ctx.db.insert("moneyActivityEntries", {
-      ...values,
+      ...stored,
       month: args.month,
       ownerId,
       requestId: args.requestId,
@@ -460,7 +728,7 @@ export const removeEntry = mutation({
   },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
-    await checkCanvasWrite(ctx, args.canvas);
+    await checkCanvasWrite(ctx, args.canvas, user._id);
     const entry = await ownedActivity(
       ctx,
       user._id,
@@ -499,7 +767,7 @@ export const importRows = mutation({
     const user = await requireUser(ctx);
     const ownerId = user._id;
     checkMonth(args.month);
-    await checkCanvasWrite(ctx, args.canvas);
+    await checkCanvasWrite(ctx, args.canvas, user._id);
     if (!args.rows.length || args.rows.length > 500)
       throw new ConvexError("Import between 1 and 500 transactions at a time.");
     await requireActivityCanvasAccount(ctx, ownerId, args.accountId);
@@ -626,7 +894,7 @@ export const reviewImport = mutation({
   },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
-    await checkCanvasWrite(ctx, args.canvas);
+    await checkCanvasWrite(ctx, args.canvas, user._id);
     const row = await pendingImport(ctx, user._id, args.id);
     if (!args.entryId) {
       await ctx.db.patch(row._id, { status: "ignored" });

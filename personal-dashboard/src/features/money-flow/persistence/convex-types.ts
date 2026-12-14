@@ -1,7 +1,6 @@
-import type { FunctionReturnType } from "convex/server";
+import type { FunctionArgs } from "convex/server";
 import type { api } from "@convex/_generated/api";
 
-/** Client contracts derived from the validated backend API. */
-export type MoneyFlowPlan = NonNullable<
-  FunctionReturnType<typeof api.moneyFlow.getCurrent>
+export type WorkspaceTarget = FunctionArgs<
+  typeof api.moneyFlowSessions.current
 >;

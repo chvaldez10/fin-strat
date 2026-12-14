@@ -9,7 +9,9 @@ export function PlannerProvider({
   children,
 }: Readonly<{ children: ReactNode }>) {
   const planner = usePlannerState();
-  const metadata = useMoneyFlowPlan();
+  const metadata = useMoneyFlowPlan(
+    !!planner.data && !planner.data.plannerCanvas
+  );
   const value = useMemo(() => ({ planner, metadata }), [planner, metadata]);
   return <PlannerContext value={value}>{children}</PlannerContext>;
 }

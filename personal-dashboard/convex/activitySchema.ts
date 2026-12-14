@@ -13,12 +13,8 @@ export const canvasGroupType = v.union(
   v.literal("subscription"),
   v.literal("savings")
 );
-export const canvasGroupId = v.union(
-  v.id("moneyActivityGroups"),
-  v.literal("household"),
-  v.literal("expenses"),
-  v.literal("savings")
-);
+// Canvas keys can be built-ins, canonical category IDs, or stable legacy aliases.
+export const canvasGroupId = v.string();
 export const activityValues = v.object({
   description: v.string(),
   date: v.string(),
@@ -27,7 +23,7 @@ export const activityValues = v.object({
   accountId: v.string(),
   destinationId: v.union(v.string(), v.null()),
   categoryId: v.union(v.string(), v.null()),
-  groupItemId: v.optional(v.union(v.id("moneyActivityGroupItems"), v.null())),
+  groupItemId: v.optional(v.union(v.string(), v.null())),
   eTransfer: v.boolean(),
 });
 export const activityTables = {
@@ -58,7 +54,21 @@ export const activityTables = {
     ownerId: v.id("users"),
     name: v.string(),
     kind: activityCategoryKind,
-  }).index("by_ownerId", ["ownerId"]),
+    accountId: v.optional(v.string()),
+    parentId: v.optional(canvasGroupId),
+    legacyCanvasId: v.optional(v.string()),
+    seriesId: v.optional(v.string()),
+    canvasType: v.optional(canvasGroupType),
+    nameKey: v.optional(v.string()),
+  })
+    .index("by_ownerId_and_legacyCanvasId", ["ownerId", "legacyCanvasId"])
+    .index("by_ownerId_and_accountId", ["ownerId", "accountId"])
+    .index("by_ownerId_and_accountId_and_parentId_and_nameKey", [
+      "ownerId",
+      "accountId",
+      "parentId",
+      "nameKey",
+    ]),
   moneyActivityMonths: defineTable({
     ownerId: v.id("users"),
     month: v.string(),

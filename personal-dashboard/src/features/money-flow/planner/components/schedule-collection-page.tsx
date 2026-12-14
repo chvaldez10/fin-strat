@@ -1,9 +1,24 @@
 "use client";
+
 import { useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { MonthPicker } from "@/components/ui/month-picker";
-import { Plus } from "lucide-react";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { usePlanner, type PlannerData } from "../use-planner";
+import {
+  isSchedulePurpose,
+  schedulePurpose,
+  schedulePurposeLabels,
+  schedulePurposes,
+} from "../schedule-purpose";
 import { formatMoney } from "../../calculations";
 import { PlannerShell, PlannerLoading } from "./planner-shell";
 import { ScheduleEditor } from "./schedule-editor";
@@ -12,103 +27,80 @@ import { localToday } from "../../formatting";
 import { MONEY_PATH, monthLink } from "../../routes";
 import { ALL_ACCOUNTS, activityAccountKey } from "../activity-canvas-account";
 import type { Payment } from "../types";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 
-const categories = {
-  recurring: {
-    title: "Recurring payments",
-    description:
-      "Schedule regular bills like mortgage, insurance and utilities.",
-    add: "Add recurring payment",
-    edit: "Edit recurring payment",
-    month: "Recurring payment month",
-    status: "Recurring payment status",
-    next: "Next payment",
-    empty: "No recurring payments in this view",
-  },
-  subscriptions: {
-    title: "Subscriptions",
-    description: "Schedule charges for services and memberships.",
-    add: "Add subscription",
-    edit: "Edit subscription",
-    month: "Subscription month",
-    status: "Subscription status",
-    next: "Next charge",
-    empty: "No subscriptions in this view",
-  },
-} as const;
-
-/** Separate page categories share the same schedule records and editor. */
-export function ScheduleCollectionPage({
-  category,
-}: Readonly<{
-  category: keyof typeof categories;
-}>) {
-  const copy = categories[category];
-  const subscription = category === "subscriptions";
-  const planner = usePlanner(),
-    { data, month } = planner;
+export function ScheduleCollectionPage() {
+  const planner = usePlanner();
+  const { data, month } = planner;
+  const selectedPurpose = useSearchParams().get("purpose");
+  const purpose = isSchedulePurpose(selectedPurpose) ? selectedPurpose : null;
   const [editor, setEditor] = useState<
-      PlannerData["schedules"][number] | "new" | null
-    >(null),
-    [status, setStatus] = useState(subscription ? "all" : "active");
+    PlannerData["schedules"][number] | "new" | null
+  >(null);
+  const [status, setStatus] = useState("all");
   const today = localToday();
-  const asOf = month === today.slice(0, 7) ? today : `${month}-31`;
-  const schedules = (data?.schedules ?? [])
+  const asOf = month === today.slice(0, 7) ? today : month + "-31";
+  const versionsBySeries = new Map<string, PlannerData["scheduleVersions"]>();
+  for (const version of data?.scheduleVersions ?? []) {
+    const versions = versionsBySeries.get(version.seriesId) ?? [];
+    versions.push(version);
+    versionsBySeries.set(version.seriesId, versions);
+  }
+  const chargesBySeries = new Map<string, Payment[]>();
+  for (const payment of data?.entries ?? []) {
+    if (!payment.seriesId || (purpose && schedulePurpose(payment) !== purpose))
+      continue;
+    const charges = chargesBySeries.get(payment.seriesId) ?? [];
+    charges.push(payment);
+    chargesBySeries.set(payment.seriesId, charges);
+  }
+  const visibleSchedules = (data?.schedules ?? [])
     .map((current) => {
-      const versions =
-        data?.scheduleVersions.filter(
-          (item) => item.seriesId === current.seriesId
-        ) ?? [];
-      const display =
+      const versions = versionsBySeries.get(current.seriesId) ?? [];
+      const versionOn = (date: string) =>
         versions.find(
           (item) =>
-            item.effectiveFrom <= asOf &&
-            (!item.effectiveTo || item.effectiveTo > asOf)
-        ) ?? current;
-      return { ...display, current, versions };
+            item.effectiveFrom <= date &&
+            (!item.effectiveTo || item.effectiveTo > date)
+        );
+      const asOfVersion = versionOn(asOf) ?? current;
+      const charge = chargesBySeries.get(current.seriesId)?.[0];
+      const display =
+        purpose && charge && schedulePurpose(asOfVersion) !== purpose
+          ? (versionOn(charge.originalDate) ?? asOfVersion)
+          : asOfVersion;
+      return {
+        ...display,
+        current,
+        versions,
+        displayPurpose: purpose && charge ? purpose : schedulePurpose(display),
+      };
     })
     .filter(
-      (item) => item.kind === "expense" && item.isSubscription === subscription
-    );
-  const charges =
-    data?.entries.filter(
       (item) =>
-        item.seriesId !== null &&
-        item.kind === "expense" &&
-        item.isSubscription === subscription &&
-        item.month === month &&
-        item.status !== "skipped"
-    ) ?? [];
-  const cost = charges.reduce((sum, item) => sum + (item.amountCents ?? 0), 0),
-    unknown = charges.filter((item) => item.amountCents === null).length;
-  const chargesBySeries = new Map<string, Payment[]>();
-  for (const charge of charges) {
-    if (charge.seriesId === null) continue;
-    const group = chargesBySeries.get(charge.seriesId);
-    if (group) group.push(charge);
-    else chargesBySeries.set(charge.seriesId, [charge]);
+        (!purpose || item.displayPurpose === purpose) &&
+        (status === "all" || item.status === status)
+    );
+  let paymentCount = 0;
+  let unknownCount = 0;
+  let knownOutflow = 0;
+  let knownIncome = 0;
+  for (const item of visibleSchedules) {
+    for (const payment of chargesBySeries.get(item.seriesId) ?? []) {
+      paymentCount++;
+      if (payment.amountCents === null) unknownCount++;
+      else if (payment.kind === "income") knownIncome += payment.amountCents;
+      else knownOutflow += payment.amountCents;
+    }
   }
-  const visibleSchedules = schedules.filter(
-    (item) => status === "all" || item.status === status
-  );
-  const activeCount = schedules.filter(
-    (item) => item.status === "active"
-  ).length;
+
   return (
     <PlannerShell
-      title={copy.title}
-      description={copy.description}
+      title="Recurring"
+      description="Manage repeating bills, subscriptions, contributions and paycheques."
       actions={
         <Button disabled={!data?.ready} onClick={() => setEditor("new")}>
           <Plus aria-hidden="true" />
-          {copy.add}
+          Add schedule
         </Button>
       }
     >
@@ -116,69 +108,92 @@ export function ScheduleCollectionPage({
         <PlannerLoading error={planner.error} onRetry={planner.retry} />
       ) : (
         <>
-          <div className="flex flex-wrap items-baseline gap-x-8 gap-y-2 border-b border-border pb-5">
-            <p className="text-sm text-muted-foreground">
-              <span className="font-medium text-foreground">{activeCount}</span>{" "}
-              active
-            </p>
-            <p className="text-sm text-muted-foreground">
-              Scheduled this month{" "}
-              <span className="ml-2 text-xl font-semibold text-foreground tabular-nums">
-                {formatMoney(cost)}
-              </span>
-            </p>
-            {unknown > 0 && (
-              <p className="text-xs text-muted-foreground">
-                {unknown} unknown amounts excluded
-              </p>
-            )}
-          </div>
-          <div className="flex flex-wrap justify-between gap-3">
+          <div className="flex flex-wrap gap-3">
             <MonthPicker
-              aria-label={copy.month}
+              aria-label="Schedule month"
               className="w-auto min-w-44"
               value={month}
               onValueChange={planner.setMonth}
             />
-            <Select value={status} onValueChange={setStatus}>
-              <SelectTrigger aria-label={copy.status} className="w-40">
+            <Select
+              value={purpose ?? "all"}
+              onValueChange={(value) => {
+                const url = new URL(window.location.href);
+                if (isSchedulePurpose(value))
+                  url.searchParams.set("purpose", value);
+                else url.searchParams.delete("purpose");
+                window.history.replaceState(null, "", url);
+              }}
+            >
+              <SelectTrigger
+                aria-label="Schedule purpose"
+                className="w-auto min-w-40"
+              >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="active">Active</SelectItem>
+                <SelectItem value="all">All purposes</SelectItem>
+                {schedulePurposes.map((value) => (
+                  <SelectItem key={value} value={value}>
+                    {schedulePurposeLabels[value]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select value={status} onValueChange={setStatus}>
+              <SelectTrigger aria-label="Schedule status" className="w-40">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
                 <SelectItem value="all">All statuses</SelectItem>
+                <SelectItem value="active">Active</SelectItem>
                 <SelectItem value="paused">Paused</SelectItem>
                 <SelectItem value="cancelled">Cancelled</SelectItem>
               </SelectContent>
             </Select>
           </div>
-          <section className="overflow-hidden rounded-2xl border border-border">
+          <p className="flex flex-wrap gap-x-6 gap-y-1 text-sm text-muted-foreground">
+            <span>{paymentCount} scheduled this month</span>
+            {(purpose === null || purpose === "income") && (
+              <span>
+                Income{" "}
+                <strong className="text-foreground">
+                  {formatMoney(knownIncome)}
+                </strong>
+              </span>
+            )}
+            {purpose !== "income" && (
+              <span>
+                Payments{" "}
+                <strong className="text-foreground">
+                  {formatMoney(knownOutflow)}
+                </strong>
+              </span>
+            )}
+            {unknownCount > 0 && (
+              <span>{unknownCount} amounts still unknown</span>
+            )}
+          </p>
+          <section
+            aria-label="Schedules"
+            className="overflow-hidden rounded-2xl border border-border"
+          >
             {visibleSchedules.length === 0 ? (
-              <div className="p-8 text-center">
-                <h2 className="font-semibold">{copy.empty}</h2>
-                {schedules.length > 0 && status !== "all" && (
-                  <Button
-                    className="mt-3"
-                    variant="outline"
-                    onClick={() => setStatus("all")}
-                  >
-                    Show all statuses
-                  </Button>
-                )}
-              </div>
+              <p className="p-8 text-center text-sm text-muted-foreground">
+                No schedules match these filters.
+              </p>
             ) : (
               <ScheduleCollectionList
                 items={visibleSchedules}
                 chargesBySeries={chargesBySeries}
                 accounts={data.accounts}
                 month={month}
-                nextLabel={copy.next}
-                editLabel={copy.edit}
-                canvasLink={
-                  subscription
-                    ? (account) =>
-                        `${monthLink(MONEY_PATH, month, account ? activityAccountKey(account) : ALL_ACCOUNTS)}&view=expenses`
-                    : undefined
+                canvasLink={(account) =>
+                  monthLink(
+                    MONEY_PATH,
+                    month,
+                    account ? activityAccountKey(account) : ALL_ACCOUNTS
+                  ) + "&view=expenses"
                 }
                 onEdit={setEditor}
               />
@@ -189,8 +204,7 @@ export function ScheduleCollectionPage({
               month={month}
               accounts={data.accounts}
               item={editor === "new" ? undefined : editor}
-              subscription={subscription}
-              expenseOnly
+              defaultPurpose={purpose ?? undefined}
               onClose={() => setEditor(null)}
             />
           )}

@@ -3,7 +3,7 @@ import { useState, type ReactNode } from "react";
 import { useQuery } from "convex/react";
 import { api } from "@convex/_generated/api";
 import type { FunctionReturnType } from "convex/server";
-import type { MoneyFlowPlan } from "../../persistence/convex-types";
+import type { WorkspaceTarget } from "../../persistence/convex-types";
 import { useWorkspaceLease } from "../../persistence/use-workspace-lease";
 import { WorkspaceSessionBlocked } from "../../components/workspace-session-blocked";
 import {
@@ -20,6 +20,7 @@ import { PlannerWriteContext } from "./planner-write-context";
 import { CanvasBudgetSummary } from "./canvas-budget-summary";
 import type { ActivityData } from "../activity-data";
 import { ActivityWorkspace } from "./activity-workspace";
+import { activityCanvasAccount } from "../activity-canvas-account";
 
 type Info = NonNullable<FunctionReturnType<typeof api.plannerCanvas.get>>;
 type ActivityView = Readonly<{
@@ -37,22 +38,37 @@ export function PlannerCanvasPage({
   accountControl?: ReactNode;
   activity?: ActivityView;
 }>) {
-  const planner = usePlanner(),
-    legacy = usePlannerMetadata(),
-    info = useQuery(api.plannerCanvas.get, {
-      accountId,
-      scope: activity ? "activity" : undefined,
-    });
+  const planner = usePlanner();
+  const legacy = usePlannerMetadata();
+  const direct = planner.data?.plannerCanvas;
+  const selected = activityCanvasAccount(
+    planner.data?.accounts ?? [],
+    accountId
+  );
+  const legacyId = selected?.legacyAccountId ?? accountId;
+  const target = {
+    accountId: direct ? (selected?.id ?? accountId) : legacyId,
+    documentId: direct ? undefined : legacy.root?._id,
+  };
+  const info = useQuery(
+    api.plannerCanvas.get,
+    direct || target.documentId
+      ? {
+          accountId: legacyId,
+          scope: activity ? "activity" : undefined,
+        }
+      : "skip"
+  );
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {accountControl && !activity && (
         <h1 className="sr-only">Monthly canvas</h1>
       )}
-      {!info || !legacy.root ? (
+      {!info ? (
         <PlannerLoading
           error={
             planner.error ||
-            (!info && planner.data?.ready
+            (info === null && planner.data?.ready
               ? "This account canvas is unavailable."
               : "")
           }
@@ -60,10 +76,10 @@ export function PlannerCanvasPage({
         />
       ) : (
         <CanvasSession
-          key={`${legacy.root._id}:${info.account.id}`}
+          key={info.account.id}
           accountControl={accountControl}
           activity={activity}
-          root={legacy.root}
+          target={target}
           info={info}
           data={planner.data}
           month={planner.month}
@@ -78,7 +94,7 @@ export function PlannerCanvasPage({
 function CanvasSession({
   accountControl,
   activity,
-  root,
+  target,
   info,
   data,
   month,
@@ -88,7 +104,7 @@ function CanvasSession({
 }: Readonly<{
   accountControl?: ReactNode;
   activity?: ActivityView;
-  root: MoneyFlowPlan;
+  target: WorkspaceTarget;
   info: Info;
   data: PlannerData | undefined;
   month: string;
@@ -96,8 +112,10 @@ function CanvasSession({
   error: string;
   retry: () => void;
 }>) {
-  const lease = useWorkspaceLease(root, info.account.legacyAccountId!),
-    [adding, setAdding] = useState<PaymentKind | null>(null);
+  // Keep an already-open session through the backend capability cutover.
+  const [sessionTarget] = useState(() => target);
+  const lease = useWorkspaceLease(sessionTarget);
+  const [adding, setAdding] = useState<PaymentKind | null>(null);
   const active = lease.status === "active";
   const access = {
     sessionId: lease.sessionId ?? "",
@@ -120,8 +138,7 @@ function CanvasSession({
         <PlannerWriteContext
           value={{
             identity: {
-              documentId: root._id,
-              accountId: info.account.legacyAccountId!,
+              ...sessionTarget,
               sessionId: lease.sessionId,
             },
             access,
@@ -133,15 +150,14 @@ function CanvasSession({
               month={month}
               onMonthChange={onMonthChange}
               data={activity.data}
-              accounts={data.accounts}
-              plans={data.entries}
+              planner={data}
               account={activity.account}
               openExpenses={activity.openExpenses}
               accountControl={accountControl}
               onAccountCreated={activity.onAccountCreated}
               frame={{
                 account: info.account,
-                root,
+                target: sessionTarget,
                 layout: info.layout,
                 access,
                 month,
@@ -158,7 +174,7 @@ function CanvasSession({
               items={data.entries}
               month={month}
               onMonthChange={onMonthChange}
-              root={root}
+              target={sessionTarget}
               layout={info.layout}
               access={access}
               onAdd={setAdding}

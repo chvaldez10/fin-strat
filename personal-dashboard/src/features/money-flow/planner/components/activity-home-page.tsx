@@ -65,12 +65,16 @@ export function ActivityHomePage({
     );
   if (metadata.isLoading)
     return <PlannerLoading error={planner.error} onRetry={planner.retry} />;
-  const anchor = metadata.accounts[0];
   const accounts = data?.accounts ?? [];
+  const anchor = data?.plannerCanvas
+    ? (activityCanvasAccount(accounts, data.canvasAccounts?.activity ?? "") ??
+      accounts.find((item) => item.kind !== "credit"))
+    : metadata.accounts[0];
   const account = activityCanvasAccount(accounts, choice.accountId);
   const accountControl = accounts.length > 0 && (
     <AccountSwitcher
       ariaLabel="Choose activity account"
+      compact
       accounts={accounts.map((item) => ({
         id: activityAccountKey(item),
         name: activityAccountName(item),
@@ -85,11 +89,13 @@ export function ActivityHomePage({
       }}
     />
   );
-  if (anchor && metadata.root) {
+  if (anchor && (data?.plannerCanvas || metadata.root)) {
+    const anchorId =
+      "legacyAccountId" in anchor ? activityAccountKey(anchor) : anchor.id;
     return (
       <PlannerCanvasPage
-        key={anchor.id}
-        accountId={anchor.id}
+        key={anchorId}
+        accountId={anchorId}
         accountControl={accountControl}
         activity={{
           data: activity,
@@ -107,8 +113,7 @@ export function ActivityHomePage({
       month={planner.month}
       onMonthChange={planner.setMonth}
       data={activity}
-      accounts={data.accounts}
-      plans={data.entries}
+      planner={data}
       account={account}
       openExpenses={openExpenses}
       accountControl={accountControl}

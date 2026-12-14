@@ -1,6 +1,5 @@
 import { ConvexError, v } from "convex/values";
 import { mutation, query } from "./_generated/server";
-import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { accountKind } from "./plannerSchema";
 import { requireUser } from "./permissions";
@@ -49,32 +48,15 @@ export const save = mutation({
     }
     if ((await accountsFor(ctx, user._id)).length >= 50)
       throw new ConvexError("The planner supports up to 50 accounts.");
-    let accountId = crypto.randomUUID(),
-      legacyAccountId: string | null = null;
-    if (args.kind !== "credit") {
-      const created: {
-        accountId: string;
-        documentId: Id<"moneyFlowDocuments">;
-      } = await ctx.runMutation(api.moneyFlow.createAccount, {
-        name: args.name,
-        institution: args.institution.trim() || "Bank",
-        accountType: args.kind,
-        openingBalanceCents: args.balanceCents,
-        startMonth: args.month,
-        fromMonthlyPlanner: true,
-      });
-      accountId = created.accountId;
-      legacyAccountId = created.accountId;
-    }
     return ctx.db.insert("moneyPlannerAccounts", {
       ownerId: user._id,
-      id: accountId,
+      id: crypto.randomUUID(),
       name: args.name.trim(),
       institution: args.institution.trim(),
       kind: args.kind,
       balanceCents: args.balanceCents,
       balanceUpdatedAt: Date.now(),
-      legacyAccountId,
+      legacyAccountId: null,
       revision: 0,
     });
   },

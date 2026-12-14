@@ -23,12 +23,15 @@ bills category. The Expenses canvas groups groceries, subscriptions, and
 other spending. Select a card to see its recorded and scheduled payments, or
 select **Overview** to go back.
 
-Use **Add income** on a bank canvas to record an income source for the chosen
-month. **Add group** creates a named account group with a type such as
-Household bills, Expenses, Subscriptions, or Savings. Open a group and use
-**Add item** to create a card that stays on the account across months. For
-example, open Household bills, add **Water bill**, and click the card to log
-each posted payment. An item can exist before any payment has posted.
+Use **Map expense** on the overview to choose an expense group and paying
+account for a named card. Inside **Household bills**, **Add bill** already
+selects the group. Enter an optional per-payment amount, choose the first
+payment date, and select one time, every two weeks, or monthly. The card
+shows scheduled payments and the monthly plan uses the same amounts.
+For an existing bill card, select it and choose **Plan payment**. Record
+each posted payment separately from the card. Cards stay on the account
+across months. **Add group** creates another branch, and **Add income** records
+income for the chosen month.
 
 Custom groups and named items are separate Convex records indexed by owner
 and account. Items point to either a custom group ID or a built-in group key.
@@ -113,9 +116,9 @@ All paths below start with `/dashboard/watchlist/money-flow`.
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | `/`                     | Monthly activity canvas for a bank account, credit card, or all accounts.                                           |
 | `/upcoming`             | Scheduled bank canvas with account switching and salary coverage.                                                   |
-| `/planner`              | Scheduled monthly amounts, confirmed cash carryover and optional year view.                                         |
-| `/recurring`            | Manage household bills such as mortgage, insurance and car payments.                                                |
-| `/subscriptions`        | Manage recurring services and memberships, including multiple subscriptions to the same provider.                   |
+| `/planner`              | Monthly cash forecast, payday timeline, scheduled payments and optional year view.                                  |
+| `/recurring`            | Manage bills, subscriptions, savings contributions, income and transfers with purpose filters.                      |
+| `/subscriptions`        | Opens Recurring with the Subscriptions filter and the same month.                                                   |
 | `/accounts`             | List bank and credit accounts, keeping cash and money owed separate.                                                |
 | `/accounts/[accountId]` | Update a manually recorded balance and review payments. Credit accounts show statement amounts and scheduled dates. |
 | `/[accountId]`          | Monthly canvas for a bank account. Existing canvas URLs still work.                                                 |
@@ -279,24 +282,41 @@ Changing a payment type retains an eligible funding account. A purchase charged
 directly to a card remains separate from the bank-to-card repayment, preventing
 the same cost from being counted twice in cash allocations.
 
-## The three important records
+## Records behind the cash flow
 
-A **schedule** describes what repeats. A **payment** is one occurrence of that
-schedule, or a one-off item. A **monthly review** records confirmed carryover and
-whether the month's plan has been reviewed.
+Five tables describe where money moves, how it is grouped, and whether
+it is expected or posted.
 
-For example, a mortgage paid every two weeks has one recurring definition but
-two or three individual payment records in a month. Editing one occurrence
-does not change the entire series.
+| Money Flow concept     | Table                     | What owns the data                                                                                                                            |
+| ---------------------- | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Bank or credit account | `moneyPlannerAccounts`    | Account kind, display name and the latest manually entered balance. Both income and outgoing payments reference this account.                 |
+| Bill or expense group  | `moneyActivityCategories` | Names, account scope, and parent links. A Mortgage card can link to a recurring series without storing its own amount.                        |
+| Recurring rule         | `moneyPlannerSeries`      | Amount per payment, first date, frequency, and effective versions. Subscriptions use `isSubscription` and contributions use the savings kind. |
+| Expected payment       | `moneyPlannerPayments`    | A dated occurrence or one-off with an optional series ID. Holds reschedules, exceptions and statement payment details.                        |
+| Posted transaction     | `moneyActivityEntries`    | Actual date and amount, source or receiving account, destination where applicable, and an optional `planId` linking the occurrence it covers. |
 
-| Table                  | Responsibility                                                                                                                                                                       |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `moneyPlannerSettings` | Tracking start month, migration marker and recurring-schedule revision.                                                                                                              |
-| `moneyPlannerAccounts` | Bank/credit account metadata, manual balance, last update and account revision.                                                                                                      |
-| `moneyPlannerSeries`   | Effective-dated schedule versions. Subscriptions are schedules with `isSubscription`.                                                                                                |
-| `moneyPlannerPayments` | Amount, scheduled date, account and revision; legacy completion fields are retained but no longer edited in the UI. Card statements are linked payment records, not a separate copy. |
-| `moneyPlannerMonths`   | Confirmed carry-in/out, reviewed status and generation revision.                                                                                                                     |
-| `moneyPlannerLayouts`  | Canvas positions, pan/zoom and layout revision. No financial amounts.                                                                                                                |
+A $750 mortgage that repeats every two weeks can produce three $750
+occurrences in one month. Recording a payment links the actual entry to
+one occurrence, so the forecast counts the actual and removes that
+occurrence from the remaining plan. The payment picker and server both
+check the bill’s schedule when a posted entry is linked to a bill card.
+
+A purchase on a credit card adds spending. The subsequent repayment
+tracks cash leaving chequing to pay the card. Spending includes the
+original purchase once.
+
+| Supporting tables                                                         | Responsibility                                                                         |
+| ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `moneyPlannerMonths`                                                      | Opening balances, confirmed carryover, closed months and payment generation revisions. |
+| `moneyActivityMonths`                                                     | Category budgets, spending limits and the date through which statements were reviewed. |
+| `moneyActivityImports`                                                    | Bank statement rows waiting for review and their matches to posted transactions.       |
+| `moneyPlannerSettings`, `moneyPlannerLayouts`, `moneyFlowWorkspaceLeases` | Planner setup, canvas positions, and the active editing session.                       |
+
+Four compatibility tables preserve older records and routes.
+`moneyFlowDocuments` and `moneyFlowAccounts` hold the former workspace,
+while `moneyActivityGroups` and `moneyActivityGroupItems` are sources
+for category migration. The current planner stores new cards in
+`moneyActivityCategories`.
 
 Every row belongs to the authenticated user. Account references use stable domain
 IDs so existing account links survive migration. Server mutations validate that
@@ -392,35 +412,26 @@ are retained for compatibility, but routed pages do not render completion contro
 Balances remain manual snapshots. Carry-out is manually confirmed; the review
 no longer offers a calculation based on completion dates.
 
-## Separate categories, one schedule table
+## Manage schedules and forecast cash
 
-Recurring household payments and subscriptions have separate management pages.
-Both use `ScheduleCollectionPage` and `ScheduleEditor`, backed by the existing
-`moneyPlannerSeries` table. A category change edits the same schedule rather
-than creating another record. Salary, savings and transfer schedules stay in
-Monthly plan.
+Recurring uses one schedule table. The purpose filter derives from the payment
+kind and subscription flag. New versions retain the series ID, dated
+occurrences, and links to posted transactions.
 
-```ts
-// The same schedule rows power both pages.
-const recurringPayments = schedules.filter(
-  (item) => item.kind === "expense" && !item.isSubscription
-);
-const subscriptions = schedules.filter(
-  (item) => item.kind === "expense" && item.isSubscription
-);
-```
+Monthly Plan combines posted entries with the remaining scheduled occurrences.
+The posted amount and date replace the matching schedule entry in the forecast.
+Compare spending and cash movement separately so that a credit card purchase and
+its repayment each appear in the relevant totals.
 
-```mermaid
-flowchart LR
-    Bills["/recurring: mortgage, insurance"] --> Series["moneyPlannerSeries"]
-    Subs["/subscriptions: YouTube Premium"] --> Series
-    Series --> Instances["moneyPlannerPayments: dated occurrences"]
-    Instances --> Canvas["Monthly canvas and salary totals"]
-```
+The running balance uses the opening balance as of the first of the month.
+A month review can store this for each bank account. Combined chequing uses
+the sum of recorded chequing opening balances when all are available, then
+falls back to the existing combined cash carry-in. Without a confirmed opening
+balance, the forecast shows the expected change in cash and dated activity.
 
-The boolean `isSubscription` is the category discriminator; there is no separate
-subscription schedule table or migration. Active/paused/cancelled refers to the
-schedule's future activity, not whether an occurrence was paid.
+Canvas groups and items share the activity category table. Items point to a
+parent and transactions store the selected category ID. Saved canvas keys
+and the category totals used by reports are preserved during the transition.
 
 ## Credit cards and subscriptions share payment records
 
@@ -553,8 +564,9 @@ onMoveEnd={(event) => {
 onNodeDragStop={(_, node) => persistence.moveElement(node)}
 ```
 
-The existing 90-second canvas lease renews every 20 seconds. A normally opened
-second canvas is blocked; refresh or the explicit takeover button requests
+The 90-second canvas lease is scoped to the owner and planner bank account
+and renews every 20 seconds. A normally opened second canvas is blocked;
+refresh or the explicit takeover button requests
 control. The button requests takeover directly, with a pending state. Server
 guards reject writes from displaced canvas sessions. Ordinary planner/account
 pages use record revisions and do not acquire the canvas layout lock.
@@ -574,10 +586,19 @@ other original graph details remain in the preserved original workspace records.
 Changing payment dates/amounts no longer writes an independent copy of finances
 inside that old graph.
 
-After migration, legacy full-workspace saves, scenario changes and replacement
-imports are rejected. Bank creation from the new accounts API also creates the
-legacy bank identity needed by existing canvas URLs and session guards, in the
-same transaction. No finance records are seeded from screenshots or demo data.
+New bank accounts have a planner ID and can open a canvas immediately.
+Existing account aliases still resolve to saved layouts and share the same
+lease across client versions. The first month open after deployment copies
+the legacy Activity anchor and scheduled-canvas default into planner settings.
+This keeps old and new windows on the same Activity lease and lets the planner
+stop reading legacy account metadata on routine opens.
+
+After the compatible schema is deployed, run the internal Convex function
+`plannerActivity:migrateCategories` with the owner's user ID until it returns
+`done: true`. It copies old canvas nodes with their original display keys,
+links transactions to the new category rows in batches, and records progress
+for retries. Review the resulting groups and transaction links before retiring
+the legacy tables. The active canvas reads one category tree for completed owners.
 
 ## Where to change things
 

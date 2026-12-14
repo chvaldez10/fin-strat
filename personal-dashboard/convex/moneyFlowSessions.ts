@@ -1,24 +1,53 @@
-import { ConvexError, v } from "convex/values";
-import { mutation, query } from "./_generated/server";
+import { ConvexError, v, type Infer } from "convex/values";
+import {
+  mutation,
+  query,
+  type MutationCtx,
+  type QueryCtx,
+} from "./_generated/server";
 import { ownedDocument, accountRecord } from "./lib/moneyFlowAccess";
+import { requireUser } from "./permissions";
+import {
+  canvasAccountKey,
+  plannerCanvasAccount,
+  plannerCanvasArgs,
+} from "./lib/planner";
 import { workspaceLease, WORKSPACE_LEASE_MS } from "./lib/workspaceLease";
 
-const canvasArgs = {
-  documentId: v.id("moneyFlowDocuments"),
-  accountId: v.string(),
-};
-const sessionArgs = { ...canvasArgs, sessionId: v.string() };
+const targetArgs = v.object(plannerCanvasArgs);
+const sessionArgs = { ...plannerCanvasArgs, sessionId: v.string() };
 
-// This is an exclusive write lease, not an online-presence record. Keep it
-// separate from finance records so heartbeats never change graph revisions.
+async function target(
+  ctx: QueryCtx | MutationCtx,
+  args: Infer<typeof targetArgs>
+) {
+  if (args.documentId) {
+    const document = await ownedDocument(ctx, args.documentId);
+    const account = await accountRecord(ctx, document, args.accountId);
+    return {
+      ownerId: document.ownerId,
+      accountId: args.accountId,
+      legacy: account,
+    };
+  }
+  const user = await requireUser(ctx);
+  const account = await plannerCanvasAccount(ctx, user._id, args.accountId);
+  if (!account) throw new ConvexError("Account canvas unavailable.");
+  return {
+    ownerId: user._id,
+    accountId: canvasAccountKey(account),
+    legacy: null,
+  };
+}
+
+// One editing lease per owned bank account, shared with earlier clients.
 export const acquire = mutation({
   args: { ...sessionArgs, takeover: v.boolean() },
   handler: async (ctx, args) => {
-    const document = await ownedDocument(ctx, args.documentId);
-    const account = await accountRecord(ctx, document, args.accountId);
+    const { ownerId, accountId, legacy } = await target(ctx, args);
     if (!/^[a-f0-9-]{36}$/.test(args.sessionId))
       throw new ConvexError("Invalid workspace session.");
-    const lease = await workspaceLease(ctx, document, args.accountId);
+    const lease = await workspaceLease(ctx, ownerId, accountId);
     const now = Date.now();
     if (
       lease?.sessionId &&
@@ -32,9 +61,8 @@ export const acquire = mutation({
         ? lease.generation
         : (lease?.generation ?? 0) + 1;
     const value = {
-      ownerId: document.ownerId,
-      documentId: document._id,
-      accountId: args.accountId,
+      ownerId,
+      accountId,
       sessionId: args.sessionId,
       generation,
       expiresAt: now + WORKSPACE_LEASE_MS,
@@ -46,24 +74,21 @@ export const acquire = mutation({
       generation,
       expiresAt: value.expiresAt,
       serverTime: now,
-      snapshot: { workspace: account.workspace, revision: account.revision },
+      ...(legacy && {
+        snapshot: { workspace: legacy.workspace, revision: legacy.revision },
+      }),
     };
   },
 });
 
 export const current = query({
-  args: canvasArgs,
+  args: plannerCanvasArgs,
   handler: async (ctx, args) => {
-    const document = await ownedDocument(ctx, args.documentId);
-    await accountRecord(ctx, document, args.accountId);
-    const lease = await workspaceLease(ctx, document, args.accountId);
-    // No clock-dependent query: expiry is checked by mutations and the client
-    // deadline. Queries notify clients immediately on explicit takeovers.
+    const { ownerId, accountId } = await target(ctx, args);
+    const lease = await workspaceLease(ctx, ownerId, accountId);
+    // Mutations enforce expiry. The query notifies clients on takeovers.
     return lease
-      ? {
-          sessionId: lease.sessionId,
-          generation: lease.generation,
-        }
+      ? { sessionId: lease.sessionId, generation: lease.generation }
       : null;
   },
 });
@@ -71,9 +96,8 @@ export const current = query({
 export const renew = mutation({
   args: sessionArgs,
   handler: async (ctx, args) => {
-    const document = await ownedDocument(ctx, args.documentId);
-    await accountRecord(ctx, document, args.accountId);
-    const lease = await workspaceLease(ctx, document, args.accountId);
+    const { ownerId, accountId } = await target(ctx, args);
+    const lease = await workspaceLease(ctx, ownerId, accountId);
     const now = Date.now();
     if (lease?.sessionId !== args.sessionId || lease.expiresAt <= now)
       return { status: "blocked" as const };
@@ -86,8 +110,8 @@ export const renew = mutation({
 export const release = mutation({
   args: sessionArgs,
   handler: async (ctx, args) => {
-    const document = await ownedDocument(ctx, args.documentId);
-    const lease = await workspaceLease(ctx, document, args.accountId);
+    const { ownerId, accountId } = await target(ctx, args);
+    const lease = await workspaceLease(ctx, ownerId, accountId);
     // A late cleanup from the previous owner must never release its successor.
     if (lease?.sessionId === args.sessionId)
       await ctx.db.patch(lease._id, { sessionId: null, expiresAt: 0 });
